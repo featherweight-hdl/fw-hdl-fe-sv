@@ -108,6 +108,21 @@ def _signals(o: FwObject) -> List[FwSignal]:
     return out
 
 
+def _task_written(scope: FwComponent) -> set:
+    """The signals (by id) that ``scope``'s ``run()`` writes."""
+    from zuspec.fe.sv.proc_mapper import task_writes
+    out = set()
+    if getattr(scope, "cls", None) is None:
+        return out
+    for p in task_writes(scope.cls):
+        o = scope
+        for n in p:
+            o = getattr(o, "children", {}).get(n)
+        if isinstance(o, FwSignal):
+            out.add(id(o))
+    return out
+
+
 def scope_endpoints(scope: FwComponent) -> List[FwSignal]:
     """Every signal a net in ``scope`` may contain: own signals and ports,
     and the ports of direct children."""
@@ -189,12 +204,15 @@ def resolve(rt) -> None:
                 rt.error("FW-E-NET-UNDRIVEN", min(s.path for s in n.sinks),
                          "no source for " + ", ".join(sorted(s.path for s in n.sinks)))
         rt.nets[id(scope)] = list(nets.values())
-        # Unconnected effective inputs of children (§3.5).
+        # Unconnected effective inputs of children (§3.5); one that the
+        # scope's task code writes is driven (connections.md).
+        task_w = _task_written(scope)
         for ch in scope.children.values():
             if not isinstance(ch, FwComponent):
                 continue
             for s in _signals(ch):
-                if s.is_port and endpoint_kind(s, scope) == "sink" and id(s) not in sig:
+                if s.is_port and endpoint_kind(s, scope) == "sink" and id(s) not in sig \
+                        and id(s) not in task_w:
                     rt.error("FW-E-IN-OPEN", s.path, "input not connected or tied")
 
     for c in rt.components:

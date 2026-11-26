@@ -39,7 +39,7 @@ GENS = {"chan_api": (chan_api, [base.base_name]),
 #: channel APIs needs their declarations (chan_api) first.
 DEPS = {"chan_api": ["", "base"], "proxy": ["chan_api", "listener", ""],
         "imp": ["chan_api", "base", ""], "payloads": [""], "pins": [""],
-        "txn": ["chan_api", "listener", ""]}
+        "txn": ["payloads", "chan_api", "listener", ""]}
 #: Class name -> (the extra parameter after the API's, its name (named
 #: when the API's parameters keep their defaults), given the API's
 #: specialization; the arguments its ``new`` needs).

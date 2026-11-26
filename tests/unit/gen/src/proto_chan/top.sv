@@ -16,14 +16,11 @@ package scenario;
 
     class test_ch_proto #(int W = 8) extends fw_protocol;
         typedef test_ch_proto #(W) this_t;
-        `fw_protocol_param_utils(test_ch_proto)
-        static function void declare(fw_protocol_decl d);
-            d.api(fw_api_type_of #(test_put_if #(logic [W-1:0]))::get(), FW_PROTO_REQ);
-        endfunction
+        `fw_protocol_param_utils(test_ch_proto, test_put_if #(logic [W-1:0]))
     endclass
 
     virtual class test_ch_bundle #(int W = 8) extends fw_bundle_base;
-        `fw_bundle_protocol(test_ch_proto #(W))
+        `fw_bundle_utils(test_ch_bundle, test_ch_proto #(W))
         fw_bundle #(fw_rv_if #(logic [W-1:0])) req;
         fw_mirror #(fw_rv_if #(test_ch_rsp_t)) rsp;
         virtual function void build();

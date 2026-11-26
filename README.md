@@ -11,7 +11,7 @@ It implements the spec's optional `domains` and `protocols` features:
 protocol registration and queries (`protocols.py`), API endpoints and
 sockets, configuration publishers and consumers (`rt.py`, `cfgcheck.py`),
 and domain crossings over those bindings (`domains.py`). The netlist
-(`netlist.py`) carries the `protocols` table, `bindings`, and each
+(`netlist.py`) carries the `protocols` table, `bindings`, `listeners`, and each
 bundle's `protocol` and `role`; `ir_map.py` maps them to Zuspec IR.
 Every scenario in `fw-hdl-spec/conformance` passes
 (`python -m pytest tests/conformance`).

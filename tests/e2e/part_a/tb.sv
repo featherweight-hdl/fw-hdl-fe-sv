@@ -30,8 +30,6 @@ module tb;
     initial begin
         top t;
         int n;
-        fw_protocol_type ps, pt;
-        fw_api_type req;
         fw_put_if_proxy #(byte) px;
         order ord;
         recorder rec;
@@ -40,15 +38,6 @@ module tb;
         t = top::create("top", null);
         n = __fw_rt::elaborate(t);
         $display("Q ndiag %0d", __fw_rt::diags.size());
-        ps = fw_protocol::of(t.a.b);
-        pt = fw_protocol::of(t.k.m);
-        $display("Q same %0d", ps == pt);
-        $display("Q family %s", ps.family().name());
-        $display("Q params %s", ps.params());
-        req = ps.api(FW_PROTO_REQ);
-        $display("Q req %s", req.family());
-        $display("Q rsp %0d", ps.api(FW_PROTO_RSP) == null);
-        $display("Q api_protocols %0d", req.protocols().size());
 
         ord = new(t.k);
         rec = new;

@@ -34,7 +34,7 @@ bridge, in its direction for the DUT (reversed at each ``fw_mirror`` on its
 path). The class package imports the packages of the level's bundle class,
 the transactors and the payload types; the module qualifies payload types
 (``sbus_pkg::sbus_req_t``). A transactor's pins are its pin member
-(``protocols.xtor_pins``: ``pins``, std's monitor ``p``).
+(``protocols.xtor_pins``: the base class's ``pins``).
 
 The DUT's clock and reset ports are the drivers of its clock and reset
 domains (IR ``domain_drivers``); one clock and at most one reset are
@@ -98,7 +98,7 @@ def _find_xtor(scan, lvl: ProtoLevel, kind: Optional[str] = None) -> Optional[Tu
         except Exception:       # pragma: no cover - a class the interpreter rejects
             continue
         if rec is not None and rec.family == lvl.proto.family and \
-                ROLES[xtor_role(spec)] == want:
+                xtor_role(spec) is not None and ROLES[xtor_role(spec)] == want:
             return f"{name}#({','.join(lvl.proto.params.values())})", spec
     return None
 
@@ -137,7 +137,7 @@ def _ports(r) -> Tuple[List[FwSignal], List[PortWalk]]:
                 raise GenError("FW-E-TB-NOPROTO",
                                f"{ch.path}: port {w.name} ({ch.btype_name}) has no protocol, "
                                f"but its members {inner} do; give the port's bundle a "
-                               f"protocol (`fw_bundle_protocol`) or make each a port")
+                               f"protocol (`fw_bundle_utils`) or make each a port")
         elif isinstance(ch, FwSignal) and ch.kind == "port":
             sigs.append(ch)
     return sigs, ports

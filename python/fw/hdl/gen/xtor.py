@@ -1,8 +1,9 @@
 """``<prefix>_initiator``/``<prefix>_target``/``<prefix>_monitor``: the
-transactors a kit derives from a bundle of channels (``Kit.bundles``). The
-pin member fe-sv's ``protocols.xtor_role`` reads off decides the role
-(``fw_bundle`` -> initiator, ``fw_mirror`` -> target, ``fw_monitor`` ->
-monitor).
+transactors a kit derives from a bundle of channels (``Kit.bundles``). Each
+extends the role's base class (``fw_xtor_initiator``/``_target`` for one
+API, ``fw_xtor_sock_initiator``/``_sock_target`` for a socket,
+``fw_xtor_monitor``), which holds ``pins`` and the method side and states
+the role and the protocol.
 
 The initiator implements ``<prefix>_req_if`` (each fwd channel's task
 forwards to a per-channel ``fw_rv_initiator``'s ``put``) and calls out
@@ -108,14 +109,13 @@ def _raw_component(name: str, tmpl: Sequence[ir.TemplateParam]) -> List[str]:
             f"`fw_component_param_utils({name})"]
 
 
-def _raw_xtor(name: str, tmpl: Sequence[ir.TemplateParam], proto: str) -> List[str]:
+def _raw_xtor(name: str, tmpl: Sequence[ir.TemplateParam]) -> List[str]:
     """The ``this_t`` typedef (when parameterized) and the converter
-    registration macro, over the bundle's protocol ``proto``."""
+    registration macro; the protocol is the base class's."""
     if tmpl:
-        proto_ref = f"{proto}{_args_str(tmpl)}"
         return [f"typedef {name}{_args_str(tmpl)} this_t;",
-                f"`fw_xtor_param_utils({name}, {proto_ref})"]
-    return [f"`fw_xtor_utils({name}, {proto})"]
+                f"`fw_xtor_param_utils({name})"]
+    return [f"`fw_xtor_utils({name})"]
 
 
 def _deliver_name(c: Channel) -> str:
@@ -163,35 +163,46 @@ def _xtor_decls(b: BundleChannels, kit: Kit, initiator: bool) -> List[ir.DataTyp
     # joins the same way (``__fw_rt::connect`` unifies the nets either way).
     up = "connect_up" if initiator else "connect"
     bundle_ref = _self(b.name, b.tmpl)
-    pins_t = _ext("fw_bundle" if initiator else "fw_mirror", [bundle_ref])
-
-    fields = [irb.field("pins", pins_t)]
-    build = [f"pins = {_type_str(pins_t)}::create(\"pins\", this);"]
+    fields: List[ir.Field] = []
+    build = ["super.build();"]      # the base creates pins and the method side
     connect: List[str] = []
     methods: List[ir.Function] = []
     implements: List[ir.DataType] = []
     out: List[ir.DataType] = []
 
-    # The method side: a socket (both directions), or an export/port (one).
+    # The method side, from the base class: a socket (both directions) or an
+    # export (initiator) / port (target) of one API. The channel APIs are
+    # passed explicitly; they are not the protocol's own. A role with only
+    # the other kind of endpoint keeps a one-API base with no API
+    # (``fw_no_api``) and declares its endpoint itself.
     sock_field = None
+    no_api = _ext("fw_no_api")
     if impl_api is not None and call_api is not None:
-        sock_t = _ext("fw_socket", [call_api.ref, impl_api.ref])
-        fields.insert(0, irb.field("s", sock_t))
-        build.insert(0, f"s = {_type_str(sock_t)}::create(\"s\", this);")
+        req, rsp = (impl_api, call_api) if initiator else (call_api, impl_api)
+        base_t = _ext("fw_xtor_sock_initiator" if initiator else "fw_xtor_sock_target",
+                      [bundle_ref, req.ref, rsp.ref])
         implements = [impl_api.ref]
         sock_field = "s"
     elif impl_api is not None:
-        exp_t = _ext("fw_export", [impl_api.ref])
-        fields.insert(0, irb.field("t", exp_t))
-        build.insert(0, f"t = {_type_str(exp_t)}::create(\"t\", this);")
+        if initiator:
+            base_t = _ext("fw_xtor_initiator", [bundle_ref, impl_api.ref])
+        else:
+            base_t = _ext("fw_xtor_target", [bundle_ref, no_api])
+            exp_t = _ext("fw_export", [impl_api.ref])
+            fields.append(irb.field("t", exp_t))
+            build.append(f"t = {_type_str(exp_t)}::create(\"t\", this);")
         implements = [impl_api.ref]
     elif call_api is not None:
-        port_t = _ext("fw_port", [call_api.ref])
-        fields.insert(0, irb.field("p", port_t))
-        build.insert(0, f"p = {_type_str(port_t)}::create(\"p\", this);")
+        if initiator:
+            base_t = _ext("fw_xtor_initiator", [bundle_ref, no_api])
+            port_t = _ext("fw_port", [call_api.ref])
+            fields.append(irb.field("p", port_t))
+            build.append(f"p = {_type_str(port_t)}::create(\"p\", this);")
+        else:
+            base_t = _ext("fw_xtor_target", [bundle_ref, call_api.ref])
         sock_field = "p"
-    if sock_field is None and call_api is not None:
-        sock_field = "p"  # pragma: no cover (call_api always sets p or s above)
+    else:
+        base_t = _ext("fw_xtor_initiator" if initiator else "fw_xtor_target", [bundle_ref, no_api])
 
     # The channels this role sends: one fw_rv_initiator each, forwarding
     # the implemented API's task to its put().
@@ -231,8 +242,8 @@ def _xtor_decls(b: BundleChannels, kit: Kit, initiator: bool) -> List[ir.DataTyp
             body = [irb.call(irb.attr(out_if, c.name), [irb.ref("d")])]
         methods.append(irb.clone_method(deliver, body))
 
-    cls = ir.DataTypeClass(super=_ext("fw_component"), implements=implements, fields=fields, functions=methods)
-    raw = _raw_xtor(name, b.tmpl, b.proto)
+    cls = ir.DataTypeClass(super=base_t, implements=implements, fields=fields, functions=methods)
+    raw = _raw_xtor(name, b.tmpl)
     if build:
         raw += ["", "virtual function void build();"] + [f"    {ln}" for ln in build] + ["endfunction"]
     if connect:
@@ -270,9 +281,9 @@ def _monitor_decls(b: BundleChannels, kit: Kit) -> List[ir.DataType]:
     api_by_name: Dict[str, KitApi] = {a.name: a for a in kit.apis}
     name = monitor_name(b)
     bundle_ref = _self(b.name, b.tmpl)
-    pins_t = _ext("fw_monitor", [bundle_ref])
-    fields = [irb.field("pins", pins_t)]
-    build = [f"pins = {_type_str(pins_t)}::create(\"pins\", this);"]
+    base_t = _ext("fw_xtor_monitor", [bundle_ref])
+    fields: List[ir.Field] = []
+    build = ["super.build();"]      # the base creates pins
     connect = []
     methods: List[ir.Function] = []
     out: List[ir.DataType] = []
@@ -292,7 +303,7 @@ def _monitor_decls(b: BundleChannels, kit: Kit) -> List[ir.DataType]:
         mon_t = _ext("fw_rv_monitor", [c.payload])
         fields.append(irb.field(c.name, mon_t))
         build.append(f"{c.name} = {_type_str(mon_t)}::create(\"{c.name}\", this);")
-        connect.append(f"{c.name}.p.connect(pins.{c.name});")
+        connect.append(f"{c.name}.pins.connect(pins.{c.name});")
         api = api_by_name.get(b.prefix + ("_req_if" if c.fwd else "_rsp_if"))
         if api is None:
             continue    # pragma: no cover (each channel's API is derived)
@@ -300,8 +311,8 @@ def _monitor_decls(b: BundleChannels, kit: Kit) -> List[ir.DataType]:
         fields.append(irb.field(ml, _self(mon_listener_name(b, c), b.tmpl)))
         build += [f"{ml} = new();", f"{ml}.owner = this;", f"{c.name}.add_listener({ml});"]
         out.append(_mon_listener_decl(b, c, api, name))
-    cls = ir.DataTypeClass(super=_ext("fw_component"), fields=fields, functions=methods)
-    raw = _raw_xtor(name, b.tmpl, b.proto)
+    cls = ir.DataTypeClass(super=base_t, fields=fields, functions=methods)
+    raw = _raw_xtor(name, b.tmpl)
     raw += ["", "virtual function void build();"] + [f"    {ln}" for ln in build] + ["endfunction"]
     raw += ["", "virtual function void connect();"] + [f"    {ln}" for ln in connect] + ["endfunction"]
     cls.metadata = {"sv_items": [raw]}

@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 from zuspec.fe.sv.interp.values import Obj, Struct, const_to_py
 
 from . import types as ty
-from .objects import FwBundle, FwCfg, FwComponent, FwDomain, FwEndpoint, FwObject, FwSignal
+from .objects import FwBundle, FwCfg, FwComponent, FwDomain, FwEndpoint, FwObject, FwSignal, FwXing
 from .resolve import endpoint_kind
 
 
@@ -188,6 +188,9 @@ def _object_l1(rt, o: FwObject) -> Dict[str, Any]:
             d["protocol"] = o.proto.name
             d["role"] = _ROLE[o.kind]
         return d
+    if isinstance(o, FwXing):
+        return {"path": o.path, "kind": o.kind, "dir": o.dir, "type": spell(o.dtype),
+                "depth": o.depth}
     if isinstance(o, (FwEndpoint, FwCfg)):
         d = {"path": o.path, "kind": o.kind, "type": spell(o.cls)}
         if o.proto is not None:
@@ -238,9 +241,31 @@ def netlist(rt) -> Dict[str, Any]:
     binds = sorted({(b.a.path, b.b.path, b.kind) for b in rt.binds})
     if binds:
         out["bindings"] = [{"kind": k, "from": a, "to": b} for a, b, k in binds]
+    lsn = listeners(rt)
+    if lsn:
+        out["listeners"] = lsn
     protos = rt.proto.table()
     if protos:
         out["protocols"] = protos
+    return out
+
+
+def listeners(rt) -> List[Dict[str, Any]]:
+    """The netlist's ``listeners`` (netlist.md): one record per
+    ``add_listener`` made in a component's phase method, numbered per sink
+    in call order (the order ``changed`` runs in), sorted by sink then
+    order. ``listener`` is the object's path when it is an fw object (a
+    component, an endpoint), else null: a plain object has no path, and
+    a run-time implementation cannot name its class."""
+    out: List[Dict[str, Any]] = []
+    n: Dict[int, int] = {}
+    for x in rt.listens:
+        o = rt.fw(x.listener)
+        out.append({"sink": x.sink.path, "order": n.get(id(x.sink), 0),
+                    "scope": x.scope.path,
+                    "listener": o.path if o is not None else None})
+        n[id(x.sink)] = n.get(id(x.sink), 0) + 1
+    out.sort(key=lambda d: (d["sink"], d["order"]))
     return out
 
 

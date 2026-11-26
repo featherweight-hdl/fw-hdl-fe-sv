@@ -99,6 +99,48 @@ package:
     run: fw.hdl.fe.sv.dfm.GenKit
     uptodate: fw.hdl.fe.sv.dfm.GenKitUpToDate
 
+  - name: GenAcc
+    scope: export
+    desc: Generate acc accessor packages (optional run-time access to types and values)
+    doc: |
+      Elaborates ``top`` statically and writes, with ``fw.hdl.gen.acc``,
+      one ``<pkg>_acc.sv`` per package of ``packages`` (names and value
+      access for its classes and typedefs) and, with ``design``, the
+      per-design ``<pkg_name>.sv`` (the parameterized specializations,
+      built-in types and constructor factories the design uses). acc is
+      optional (fw-hdl-spec ``fw_acc.svh``): for testing, debug and
+      reporting. Each package registers by static initialization and has
+      an idempotent ``init()``; the per-design one's ``init()`` runs the
+      per-package ones. Outputs a ``systemVerilogSource`` FileSet; the
+      ``fwHdlSource`` inputs are not passed on.
+    consumes:
+    - filetype: fwHdlSource
+    - filetype: systemVerilogSource
+    - filetype: verilogSource
+    passthrough: none
+    with:
+      top:
+        doc: The top component class, as SV type text (``pkg::top_c``)
+        type: str
+      spec:
+        doc: The fw-hdl-spec checkout (default $FW_HDL_SPEC, else $IVPM_PACKAGES/fw-hdl-spec)
+        type: str
+        value: ""
+      packages:
+        doc: The packages to generate acc packages for (default the top's package)
+        type: list
+        value: []
+      design:
+        doc: Also generate the per-design package
+        type: bool
+        value: true
+      pkg_name:
+        doc: The per-design package's name (default ``<top's class>_acc``)
+        type: str
+        value: ""
+    shell: pytask
+    run: fw.hdl.fe.sv.dfm.GenAcc
+
   - name: EmitSV
     scope: export
     desc: Emit Verilog from fw-hdl Zuspec IR (structural flattening, then zuspec-be-sv)

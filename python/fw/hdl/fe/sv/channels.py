@@ -1,6 +1,6 @@
 """The channels of a protocol bundle, for the kit's channel APIs.
 
-A protocol bundle (a class with ``fw_bundle_protocol``) may be a bundle of
+A protocol bundle (a class with ``fw_bundle_utils``) may be a bundle of
 channels: members ``fw_bundle #(fw_rv_if #(T))`` (fwd, sent by the
 initiator) and ``fw_mirror #(fw_rv_if #(T))`` (rev, sent by the target).
 Direction follows from the member's role and the payload from the
@@ -51,7 +51,7 @@ class BundleChannels:
 def bundle_channels(cm, bcls, prefix: str, proto: str = "") -> BundleChannels:
     """The channels of bundle class ``bcls`` (a slang ClassType), mapped
     with zuspec-fe-sv ClassMapper ``cm``. ``proto`` is the bundle's
-    protocol's generic name (``fw_bundle_protocol``'s), for the xtor
+    protocol's generic name (``fw_bundle_utils``'s), for the xtor
     generator's ``fw_xtor_param_utils`` registration."""
     from zuspec.fe.sv.class_mapper import _default_specialization
     g = getattr(bcls, "genericClass", None)

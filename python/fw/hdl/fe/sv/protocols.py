@@ -6,32 +6,31 @@ of protocol and API handles.
 A specialization is identified by its canonical spelling
 (``test_rv_proto#(16)``, :func:`types.type_name`). Its record is made the
 first time ``fw_protocol_type_of #(P)::get(family)`` runs (from
-``P::get_type()``), which runs ``P::declare(d)`` in the interpreter.
+``P::get_type()``), with the APIs its macro names (the ``__fw_req_api`` and
+``__fw_rsp_api`` typedefs) and its ``__fw_prefix``.
 
 The macros' members (``__fw_bundle_protocol``, ``__fw_xtor_protocol``,
 ``__fw_abs_from`` / ``_to``) are static SV functions; fe-sv
 calls them when a bundle or a component of the class is created. So the
 registry, like rt-sv's ``bundles()``, holds what the design instantiates.
 
-A transactor's role is derived from its pin member (:func:`xtor_role`).
+A transactor's role and protocol are its base class's
+(``fw_xtor_initiator``/``_target``/``_monitor #(B)``, :func:`xtor_role`);
+its pin member is the base's ``pins``.
 
 :func:`walk_port` is the one walk over a port's bundle tree (pins with
 their directions, the outermost protocol levels) that the testbench
 generators (``fw.hdl.gen.tb``, ``.bind``) share.
 
-The queries that return constructors (``abstractors``,
-``abstractor_for``) answer from the converter classes the design names
-(protocols.md, "Completeness"), not only those it creates: the first such
-query registers every converter class a scan of the compiled packages
-visits (:func:`scan.register_named`). The constructor is the class's
-``__fw_ctor()`` (fe-sv's macros), an ``fw_ctor_of #(fw_component, C)``
-served by ``FeRt.ctor_get``.
+The protocol API has no run-time queries (protocols.md, "Queries"): the
+handles are registered and compared, and what a protocol relates is read
+from the scan and the IR.
 
 ``FW-E-PROTO-THIS`` is fe-sv's own check (a ``_param_utils`` class whose
 ``this_t`` is not its own specialization compiles in SV).
 ``FW-E-PROTO-XTOR`` (a converter that does not connect what it registers
-for) is checked on the class when it registers (rt-sv checks each created
-converter's children).
+for) is checked on the class when it registers; it is a static check
+(rt-sv does not make it).
 """
 from __future__ import annotations
 
@@ -46,33 +45,27 @@ from .objects import BUNDLE, MIRROR, MONITOR, FwBundle, FwComponent, FwSignal
 
 DIRS = ("req", "rsp")                                   # fw_proto_dir_e
 ROLES = ("initiator", "target", "monitor")              # fw_proto_role_e
-_KIND_ROLE = {BUNDLE: 0, MIRROR: 1, MONITOR: 2}
 _PIN_ROLE = {"fw_mirror": 1, "fw_monitor": 2, "fw_bundle": 0}
 
 
+#: a transactor base class -> its role (fw_proto_role_e)
+_XTOR_ROLE = {"fw_xtor_initiator": 0, "fw_xtor_target": 1, "fw_xtor_monitor": 2,
+              "fw_xtor_sock_initiator": 0, "fw_xtor_sock_target": 1}
+
+
+def xtor_role(cls) -> Optional[int]:
+    """A transactor's role (fw_proto_role_e): its base class's
+    (``fw_xtor_initiator`` initiator, ``fw_xtor_target`` target,
+    ``fw_xtor_monitor`` monitor). None for a class with no such base."""
+    n = ty.api_base(cls, _XTOR_ROLE)
+    return None if n is None else _XTOR_ROLE[n]
+
+
 def xtor_pins(cls) -> Tuple[int, Optional[str]]:
-    """A transactor's role (fw_proto_role_e) and the name of its pin member:
-    the first member (class chain, most derived first) whose type is an
-    API pin class. ``fw_mirror`` -> target, ``fw_monitor`` -> monitor,
-    ``fw_bundle`` -> initiator (as rt-sv's ``__fw_rt_proto::xtor_role``).
-    ``(initiator, None)`` when it has none."""
-    for c in ty.class_chain(cls):
-        for m in c:
-            if type(m).__name__ != "ClassPropertySymbol" or getattr(m, "isStatic", False):
-                continue
-            t = ty.canon(m.type)
-            if not getattr(t, "isClass", False):
-                continue
-            n = ty.api_base(t, _PIN_ROLE)
-            if n is not None:
-                return _PIN_ROLE[n], m.name
-    return 0, None
-
-
-def xtor_role(cls) -> int:
-    """A transactor's role (fw_proto_role_e), from its pin member
-    (:func:`xtor_pins`). Initiator when it has none."""
-    return xtor_pins(cls)[0]
+    """A transactor's role and its pin member: the base class's ``pins``.
+    ``(initiator, None)`` for a class with no transactor base."""
+    r = xtor_role(cls)
+    return (0, None) if r is None else (r, "pins")
 
 
 # -- the bundle tree of a port (F10) -------------------------------------------
@@ -191,10 +184,8 @@ class Protocols:
         self.families: Dict[str, FamilyRec] = {}
         self.apis: Dict[str, ApiRec] = {}
         self._by_h: Dict[int, Any] = {}           # id(handle object) -> its record
-        self._decl: Dict[int, ProtoRec] = {}      # id(fw_protocol_decl object) -> record
         self._conv_done: Dict[str, Any] = {}    # converter class -> its protocol (xtor)
         self._conv_cls: Dict[str, Any] = {}     # converter type name -> its class
-        self._named = False                     # register_named() has run
         self._this_checked: set = set()
 
     # -- handles ------------------------------------------------------------
@@ -230,32 +221,34 @@ class Protocols:
         rec.handle = self._alloc(owner, rec)
         self.recs[key] = rec
         self.family(family)
-        it = self.rt.interp
-        d = it.allocate(ty.canon(self.rt.pkg.find("fw_protocol_decl")))
-        self._decl[id(d)] = rec
-        sub = it.find_method(rec.cls, "declare")
-        if sub is not None and getattr(sub, "body", None) is not None:
-            it.call(sub, None, [d])
+        for dr, tname in ((0, "__fw_req_api"), (1, "__fw_rsp_api")):
+            m, _ = ty.find_member(rec.cls, tname)
+            t = getattr(getattr(m, "targetType", None), "type", None)
+            if t is not None and getattr(ty.canon(t), "name", "") != "fw_no_api":
+                self._reg_api(rec, dr, self._api(t, self.rt.pkg.find("fw_api_type")))
+        m, _ = ty.find_member(rec.cls, "__fw_prefix")
+        pre = _str_param(m)
+        if pre:
+            self.families[family].prefix = pre
         return rec.handle
 
     def api_get(self, owner) -> Any:
         """``fw_api_type_of #(API)::get()``."""
-        t = ty.type_param(owner, "API")
+        return self._api(ty.type_param(owner, "API"), owner).handle
+
+    def _api(self, t, hcls) -> "ApiRec":
+        """The record of API ``t``, made the first time (its handle an object
+        of ``hcls``)."""
         key = ty.type_name(t, aliases=True)
         a = self.apis.get(key)
         if a is None:
             a = ApiRec(key, ty.canon(t), None)
-            a.handle = self._alloc(owner, a)
+            a.handle = self._alloc(hcls, a)
             self.apis[key] = a
-        return a.handle
+        return a
 
-    # -- fw_protocol_decl ---------------------------------------------------
-    def decl_api(self, d, h, dir) -> None:
-        rec = self._decl.get(id(unwrap(d)))
-        a = self.rec_of(h)
-        if rec is None or not isinstance(a, ApiRec):
-            return
-        dr = vx.to_int(dir)
+    def _reg_api(self, rec, dr: int, a) -> None:
+        """API ``a`` for direction ``dr`` of protocol ``rec``."""
         if dr in rec.apis or a in rec.apis.values():
             self.rt.error("FW-E-PROTO-API", rec.name,
                           f"{rec.name}: two APIs for {DIRS[dr]}, or one API twice")
@@ -263,25 +256,20 @@ class Protocols:
         rec.apis[dr] = a
         a.protocols.append(rec)
 
-    def decl_prefix(self, d, s) -> None:
-        rec = self._decl.get(id(unwrap(d)))
-        if rec is not None:
-            self.families[rec.family].prefix = vx.to_str(s)
-
     # -- registration from the macros' members -------------------------------
     def _static(self, cls, name: str):
         it = self.rt.interp
         return it.call(it.find_method(ty.canon(cls), name), None, [])
 
     def bundle_created(self, b: FwBundle) -> None:
-        """A bundle whose type has ``fw_bundle_protocol``."""
+        """A bundle whose type has ``fw_bundle_utils``."""
         rec = self.bundle_class(b.btype, b.btype_name)
         if rec is not None:
             b.proto = rec
 
     def bundle_class(self, btype, btype_name: str) -> Any:
         """Record bundle class ``btype`` on its protocol; the protocol's
-        record, or None if the class has no ``fw_bundle_protocol``."""
+        record, or None if the class has no ``fw_bundle_utils``."""
         if not ty.find_member(btype, "__fw_bundle_protocol")[0]:
             return None
         rec = self.rec_of(self._static(btype, "__fw_bundle_protocol"))
@@ -305,7 +293,7 @@ class Protocols:
         self._conv_done[type_name] = None
         if ty.find_member(cls, "__fw_xtor_protocol")[0]:
             rec = self.rec_of(self._static(cls, "__fw_xtor_protocol"))
-            role = xtor_role(cls)
+            role = xtor_role(cls) or 0
             if rec is not None:
                 self._conv_done[type_name] = rec
                 self._conv_cls[type_name] = cls
@@ -408,79 +396,6 @@ class Protocols:
         if caller is not None:
             self.check_this(caller, family)
 
-    # -- queries --------------------------------------------------------------
-    def family_query(self, this, name: str) -> Any:
-        f = self.rec_of(this)
-        return f.name if name == "name" else f.prefix
-
-    def api_query(self, this, name: str) -> Any:
-        a = self.rec_of(this)
-        if name == "name":
-            return a.name
-        if name == "family":
-            c = a.cls
-            return c.genericClass.name if c.genericClass is not None else c.name
-        return [p.handle for p in a.protocols]
-
-    def protocol_query(self, this, name: str, a) -> Any:
-        rec = self.rec_of(this)
-        if name == "name":
-            return rec.name
-        if name == "family":
-            return self.families[rec.family].handle
-        if name == "params":
-            return rec.name[rec.name.index("#(") + 2:-1] if "#(" in rec.name else ""
-        if name == "api":
-            api = rec.apis.get(vx.to_int(a[0]))
-            return api.handle if api is not None else None
-        if name == "apis":
-            return [rec.apis[d].handle for d in sorted(rec.apis)]
-        if name == "bundles":
-            return list(rec.bundles)
-        return None
-
-    def _named_convs(self) -> None:
-        if not self._named:
-            self._named = True
-            from .scan import register_named
-            register_named(self.rt)
-
-    def _ctor(self, type_name: str) -> Any:
-        cls = self._conv_cls[type_name]
-        if not ty.find_member(cls, "__fw_ctor")[0]:
-            from .rt import ElabError
-            raise ElabError(f"{type_name} has no __fw_ctor (not fe-sv's macros)")
-        return self._static(cls, "__fw_ctor")
-
-    def abstractors(self, this) -> List[Any]:
-        """``p.abstractors()``: constructors of the abstractors with ``p``
-        on either side, in registration order."""
-        self._named_convs()
-        rec = self.rec_of(this)
-        return [self._ctor(e["type"]) for e in rec.converters if "role" not in e]
-
-    def abstractor_for(self, f, t) -> Any:
-        """``fw_protocol::abstractor_for(from, to)``: a constructor of an
-        abstractor between the two, in either direction; None if none."""
-        self._named_convs()
-        a, b = self.rec_of(f), self.rec_of(t)
-        if a is None or b is None:
-            return None
-        for e in a.converters:
-            if "role" not in e and {e["from"], e["to"]} == {a.name, b.name}:
-                return self._ctor(e["type"])
-        return None
-
-    def of(self, x) -> Any:
-        """``fw_protocol::of``: a bundle's protocol, or a transactor's."""
-        o = self.rt.fw(unwrap(x))
-        rec = getattr(o, "proto", None) if o is not None else None
-        return rec.handle if rec is not None else None
-
-    def role_of(self, b) -> int:
-        o = self.rt.fw(unwrap(b))
-        return _KIND_ROLE.get(getattr(o, "kind", ""), 0)
-
     # -- netlist ----------------------------------------------------------
     def table(self) -> Dict[str, Any]:
         """The netlist's ``protocols`` table (protocols.md, Netlist)."""
@@ -507,3 +422,12 @@ def class_params(cls) -> Dict[str, Any]:
         elif k == "ParameterSymbol" and not m.isLocalParam:
             out[m.name] = const_to_py(m.value)
     return out
+
+
+def _str_param(m) -> str:
+    """The value of string parameter ``m`` (a slang ParameterSymbol), or ""."""
+    v = getattr(m, "value", None)
+    if v is None:
+        return ""
+    t = str(v)
+    return t[1:-1] if len(t) >= 2 and t[0] == t[-1] == '"' else t

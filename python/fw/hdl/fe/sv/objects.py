@@ -20,6 +20,7 @@ DOMAIN = "domain"
 API = "api_endpoint"
 CFG_PUB = "cfg_src"
 CFG_CONS = "cfg_sink"
+XING = "xing"
 BUNDLE_KINDS = (BUNDLE, MIRROR, MONITOR)
 
 
@@ -238,6 +239,19 @@ class FwEndpoint(FwObject):
     value: Any = None
     src: Optional[FwObject] = None
     imp: Any = None
+
+
+@dc.dataclass(eq=False)
+class FwXing(FwObject):
+    """A task-to-sync crossing (processes.md, "Task-sync crossings"): an
+    ``fw_to_sync #(T)`` (``dir`` "to_sync") or ``fw_from_sync #(T)``
+    ("from_sync"), owned by its parent component. ``dtype``/``ttype`` as for
+    a signal."""
+    kind: str = XING
+    dir: str = "to_sync"
+    dtype: Any = None                        # the slang type T
+    ttype: Any = None                        # T as written (a TType), or None
+    depth: int = 1
 
 
 @dc.dataclass(eq=False)

@@ -60,19 +60,17 @@ def _ir_queries():
     rsp = [a.api for a in hub.apis if a.dir != ir.ProtoDir.REQ]
     users = [t for t in ctxt.type_m.values() if isinstance(t, ir.DataTypeProtocolHub)
              and any(a.api == req[0] for a in t.apis)]
+    # The protocol's APIs are in the IR (the SV query methods were dropped).
+    assert req == ["fw_put_if"] and not rsp and len(users) == 1
     params = ",".join(v.ref_name if isinstance(v, ir.DataTypeRef) else str(v.value)
                       for v in s.params.values())
     assert [c for c in ctxt.type_m["top"].api_connections
             if (c.src, c.dst) == (["a", "p"], ["k", "e"])]
-    return [
-        "Q ndiag 0",
-        f"Q same {int(s.family == ts.family and s.params == ts.params)}",
-        f"Q family {s.family}",
-        f"Q params {params}",
-        f"Q req {req[0]}",
-        f"Q rsp {int(not rsp)}",
-        f"Q api_protocols {len(users)}",
-    ]
+    # The bundle's and the mirror's protocol are one specialization, in
+    # the IR (the SV query methods were dropped).
+    assert s.family == ts.family and s.params == ts.params
+    assert s.family == "fw_rv_proto" and params == "byte"
+    return ["Q ndiag 0"]
 
 
 @pytest.mark.skipif(shutil.which("verilator") is None, reason="verilator not on PATH")
@@ -80,9 +78,8 @@ def test_part_a_exit(tmp_path):
     out = _sim(tmp_path)
     q = [l for l in out if l.startswith("Q ")]
     assert q == _ir_queries()
-    assert q == ["Q ndiag 0", "Q same 1", "Q family fw_rv_proto", "Q params byte",
-                 "Q req fw_put_if", "Q rsp 1", "Q api_protocols 1"]
+    assert q == ["Q ndiag 0"]
     # Each put: listeners' pre, then the target, then post.
     assert [l for l in out if l.startswith("L ")] == [
         "L pre 3", "L put 3", "L post 3", "L pre 5", "L put 5", "L post 5"]
-    assert [l for l in out if l.startswith("T ")] == ["T put(t=3)", "T put(t=5)"]
+    assert [l for l in out if l.startswith("T ")] == ["T put(t=0x3)", "T put(t=0x5)"]

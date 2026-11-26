@@ -14,7 +14,7 @@ package scenario_gen_pkg;
     rand T t;
   
     virtual function string sprint();
-      return $sformatf("put(t=%p)", t);
+      return $sformatf("put(t=0x%0h)", t);
     endfunction
   
     virtual function bit compare(input test_put_if_txn #(T) o, output string diff);
@@ -29,7 +29,7 @@ package scenario_gen_pkg;
         return 0;
       end
       if ((t !== that.t)) begin
-        diff = {diff, $sformatf(" t: %p != %p", t, that.t)};
+        diff = {diff, $sformatf(" t: 0x%0h != 0x%0h", t, that.t)};
       end
       return (diff == "");
     endfunction
@@ -80,7 +80,7 @@ package scenario_gen_pkg;
     rand T t;
   
     virtual function string sprint();
-      return $sformatf("get(t=%p)", t);
+      return $sformatf("get(t=0x%0h)", t);
     endfunction
   
     virtual function bit compare(input test_get_if_txn #(T) o, output string diff);
@@ -95,7 +95,7 @@ package scenario_gen_pkg;
         return 0;
       end
       if ((t !== that.t)) begin
-        diff = {diff, $sformatf(" t: %p != %p", t, that.t)};
+        diff = {diff, $sformatf(" t: 0x%0h != 0x%0h", t, that.t)};
       end
       return (diff == "");
     endfunction

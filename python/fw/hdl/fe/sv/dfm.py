@@ -193,6 +193,46 @@ async def GenKitUpToDate(ctxt) -> bool:
     return (ctxt.memento or {}).get("gen_version") == GEN_VERSION
 
 
+async def GenAcc(ctxt: TaskRunCtxt, input: TaskDataInput) -> TaskDataResult:
+    """acc accessor packages (``fw.hdl.gen.acc``): one per package of
+    ``packages`` (``<pkg>_acc``), and with ``design`` the per-design one
+    for ``top`` (``<pkg_name>``)."""
+    from fw.hdl.gen.acc import acc_package_name, gen_acc_design, gen_acc_package
+    from .elab import elaborate
+    p = input.params
+    files, incdirs, defines = _inputs(input, ("fwHdlSource",))
+    rtl, rtl_inc, _ = _inputs(input, _RTL)
+    if not files:
+        return TaskDataResult(status=1, changed=False, output=[],
+                              markers=[_error("no fwHdlSource input")])
+    r = elaborate(files, p.top, incdirs=incdirs, defines=defines, rtl=rtl,
+                  rtl_incdirs=rtl_inc, spec=p.spec or None)
+    if r.rt is None or r.rt.top is None:
+        return TaskDataResult(status=1, changed=True, output=[], markers=_diag_markers(r.diags))
+    pkgs = list(p.packages) if p.packages else [p.top.split("::")[0]]
+    rundir = input.rundir
+    os.makedirs(rundir, exist_ok=True)
+    out, skipped = [], []
+    for pk in pkgs:
+        sv, sk = gen_acc_package(r.rt.comp, pk)
+        n = acc_package_name(pk) + ".sv"
+        with open(os.path.join(rundir, n), "w") as f:
+            f.write(sv)
+        out.append(n)
+        skipped += sk
+    if p.design:
+        name = p.pkg_name or p.top.split("::")[-1].split("#")[0].strip() + "_acc"
+        sv, sk = gen_acc_design(r.rt, name, pkgs)
+        with open(os.path.join(rundir, name + ".sv"), "w") as f:
+            f.write(sv)
+        out.append(name + ".sv")
+        skipped += sk
+    markers = [TaskMarker(msg=f"acc: no SV name for {t}; reports fall back", severity=SeverityE.Info)
+               for t in sorted(set(skipped))]
+    return TaskDataResult(status=0, changed=True, markers=markers, output=[
+        FileSet(src=input.name, filetype="systemVerilogSource", basedir=rundir, files=out)])
+
+
 async def EmitSV(ctxt: TaskRunCtxt, input: TaskDataInput) -> TaskDataResult:
     import zuspec.ir.core as ir
     from zuspec.ir.core.deserializer import IRDeserializer

@@ -42,7 +42,7 @@ package rv_mon_mixed_pkg;
         endfunction
         virtual function void connect();
             xi.pins.connect_up(out);
-            m.p.connect(xi.pins);
+            m.pins.connect(xi.pins);
         endfunction
         virtual task run();
             for (int i = 1; i <= 20; i++) begin

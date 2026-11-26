@@ -23,7 +23,7 @@ from typing import List
 
 import zuspec.ir.core as ir
 
-from . import irb
+from . import irb, payloads
 from .kit import Kit, KitApi
 from .listener import RET, _args, _methods, listener_base_name
 
@@ -67,22 +67,32 @@ def _fields(fn: ir.Function) -> List[ir.Field]:
     return out
 
 
-def _spec(dt) -> str:
-    # An integer prints in hex; anything else (a struct, a type parameter)
-    # as ``%p``.
-    return "0x%0h" if isinstance(dt, ir.DataTypeInt) else "%p"
+def _show(kit, dt, e: ir.Expr):
+    """How a field prints: ``(spec, expr)``. A kit payload struct field by
+    field, through its ``<n>_sprint`` (``payloads``); anything else (an
+    integer, a type parameter: payloads are packed) in hex. Never ``%p``:
+    Verilator can crash on it, and its text is the simulator's own."""
+    if isinstance(dt, ir.DataTypeRef) and kit is not None:
+        for prefix, structs in kit.structs.items():
+            for t, _ in structs:
+                if t.ref_name == dt.ref_name:
+                    fn = ir.ExprRefUnresolved(
+                        name=f"{payloads.payloads_name(prefix)}::{payloads.short_name(t)}_sprint")
+                    return "{%s}", ir.ExprCall(func=fn, args=[e])
+    return "0x%0h", e
 
 
 def _fmt(args: List[ir.Expr]) -> ir.Expr:
     return ir.ExprCall(func=ir.ExprRefUnresolved(name="$sformatf"), args=args)
 
 
-def _sprint(m: str, fields: List[ir.Field]) -> ir.Function:
+def _sprint(m: str, fields: List[ir.Field], kit=None) -> ir.Function:
     if not fields:
         return irb.method("sprint", [], [irb.ret(irb.const(f"{m}()"))], returns=_STR())
-    fmt = f"{m}(" + " ".join(f"{f.name}={_spec(f.datatype)}" for f in fields) + ")"
+    shown = [_show(kit, f.datatype, irb.ref(f.name)) for f in fields]
+    fmt = f"{m}(" + " ".join(f"{f.name}={s}" for f, (s, _) in zip(fields, shown)) + ")"
     return irb.method("sprint", [], [irb.ret(_fmt(
-        [irb.const(fmt)] + [irb.ref(f.name) for f in fields]))], returns=_STR())
+        [irb.const(fmt)] + [e for _, e in shown]))], returns=_STR())
 
 
 def _compare_proto(base_ref: ir.DataType) -> ir.Function:
@@ -92,7 +102,7 @@ def _compare_proto(base_ref: ir.DataType) -> ir.Function:
 
 
 def _compare(m: str, cls_ref: ir.DataType, base_ref: ir.DataType,
-             fields: List[ir.Field]) -> ir.Function:
+             fields: List[ir.Field], kit=None) -> ir.Function:
     # ``!==`` as in payloads: an X or Z field is reported.
     that, diff = irb.ref(_THAT), irb.ref("diff")
     cast = ir.ExprCall(func=ir.ExprRefUnresolved(name="$cast"), args=[that, irb.ref("o")])
@@ -104,9 +114,10 @@ def _compare(m: str, cls_ref: ir.DataType, base_ref: ir.DataType,
         irb.if_(irb.eq(that, ir.ExprNull()), [
             irb.assign(diff, irb.const(" null")), irb.ret(irb.const(0))])]
     for f in fields:
-        a, b, s = irb.ref(f.name), irb.attr(that, f.name), _spec(f.datatype)
+        a, b = irb.ref(f.name), irb.attr(that, f.name)
+        (s, sa), (_, sb) = _show(kit, f.datatype, a), _show(kit, f.datatype, b)
         ne = irb.ne(a, b, f.datatype)
-        msg = _fmt([irb.const(f" {f.name}: {s} != {s}"), a, b])
+        msg = _fmt([irb.const(f" {f.name}: {s} != {s}"), sa, sb])
         body.append(irb.if_(ne, [irb.assign(diff, ir.ExprConcat(values=[diff, msg]))]))
     body.append(irb.ret(irb.eq(diff, irb.const(""))))
     fn = _compare_proto(base_ref)
@@ -127,8 +138,8 @@ def decls(api: KitApi, kit: Kit) -> List[ir.DataType]:
         fields = _fields(fn)
         cls = ir.DataTypeClass(super=base_ref, fields=fields)
         t = irb.template(method_txn_name(api, fn.name), api.tmpl, cls)
-        cls.functions = [_sprint(fn.name, fields),
-                         _compare(fn.name, irb.self_ref(t), base_ref, fields)]
+        cls.functions = [_sprint(fn.name, fields, kit),
+                         _compare(fn.name, irb.self_ref(t), base_ref, fields, kit)]
         out.append(t)
     sink = irb.template(sink_name(api), api.tmpl, ir.DataTypeProtocol(
         methods=[irb.method("put", [irb.arg("t", base_ref)])]))

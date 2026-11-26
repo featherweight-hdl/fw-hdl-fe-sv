@@ -13,10 +13,7 @@ package deep_pkg;
     endclass
 
     class deep_proto extends fw_protocol;
-        `fw_protocol_utils(deep_proto)
-        static function void declare(fw_protocol_decl d);
-            d.api(fw_api_type_of #(deep_if)::get(), FW_PROTO_REQ);
-        endfunction
+        `fw_protocol_utils(deep_proto, deep_if)
     endclass
 
     // No protocol of its own: two rv channels, one each way.
@@ -31,7 +28,7 @@ package deep_pkg;
 
     // A protocol over a bundle of bundles of channels; b is mirrored.
     virtual class deep_bundle extends fw_bundle_base;
-        `fw_bundle_protocol(deep_proto)
+        `fw_bundle_utils(deep_bundle, deep_proto)
         fw_output #(bit) en;
         fw_bundle #(pair_bundle) a;
         fw_mirror #(pair_bundle) b;

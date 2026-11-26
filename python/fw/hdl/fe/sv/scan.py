@@ -113,7 +113,7 @@ class ScanResult:
             if spec is None:
                 # No defaults to specialize with: judge from the source text.
                 txt = str(g.getSyntax() if hasattr(g, "getSyntax") else "")
-                if "fw_bundle_protocol" in txt:
+                if "fw_bundle_utils" in txt or "__fw_bundle_protocol" in txt:
                     out.append(name)
             elif ty.find_member(spec, "__fw_bundle_protocol")[0] and has_channels(spec):
                 out.append(name)
@@ -226,26 +226,9 @@ def scan(files: Sequence[str], incdirs: Sequence[str] = (),
     return ScanResult(rt, rt.diags, s.order, apis=apis, generics=generics)
 
 
-def register_named(rt: FeRt) -> None:
-    """Register every converter class the design names: the classes a
-    scan visits in the elaborated sources' packages (not the API's), as
-    rt-sv's image registers each class it holds. Only converters: no
-    protocol or bundle is registered by the walk itself. For the
-    ``abstractors()`` and ``abstractor_for`` queries."""
-    s = _Scan(rt, converters_only=True)
-    for pkg in rt.comp.getPackages():
-        if pkg.name not in (ty.API_PACKAGE, "std"):
-            for m in pkg:
-                s.visit_type(m)
-    for unit in rt.comp.getCompilationUnits():
-        for m in unit:
-            s.visit_type(m)
-
-
 class _Scan:
-    def __init__(self, rt: FeRt, converters_only: bool = False):
+    def __init__(self, rt: FeRt):
         self.rt = rt
-        self.converters_only = converters_only
         self.seen: set = set()
         self.order: List[str] = []
         self.base_only: set = set()
@@ -285,6 +268,11 @@ class _Scan:
             else:
                 self.bundle(cls, name)
         for m in cls:
+            # The registration macros' own typedefs (a bundle's __fw_proto,
+            # the APIs re-exported from it) name what the class registers
+            # with, not classes of its own: skip them.
+            if getattr(m, "name", "").startswith("__fw_"):
+                continue
             if type(m).__name__ in ("TypeParameterSymbol", "ClassPropertySymbol",
                                     "TypeAliasType"):
                 self.visit_type(m)
@@ -293,8 +281,6 @@ class _Scan:
             self.visit_class(base, as_base=True)
 
     def bundle(self, cls, name: str) -> None:
-        if self.converters_only:
-            return
         try:
             self.rt.proto.bundle_class(cls, name)
         except (ElabError, InterpError) as e:
@@ -303,7 +289,7 @@ class _Scan:
     def register(self, cls, name: str) -> None:
         p = self.rt.proto
         try:
-            if not self.converters_only and ty.api_base(cls, ("fw_protocol",)) and \
+            if ty.api_base(cls, ("fw_protocol",)) and \
                     ty.find_member(cls, "get_type")[0]:
                 p.check_this(cls)
                 p._static(cls, "get_type")

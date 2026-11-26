@@ -106,7 +106,7 @@ class Kit:
 def _check_payloads(b: BundleChannels) -> List[Diag]:
     out = []
     for c in b.channels:
-        tname = getattr(c.payload, "ref_name", "?")
+        tname = _type_name(c.payload)
         if c.local_to:
             raise GenError("FW-E-GEN-SCOPE",
                            f"bundle '{b.name}' channel '{c.name}': payload type '{tname}' is "
@@ -118,6 +118,16 @@ def _check_payloads(b: BundleChannels) -> List[Diag]:
                             f"generates no {b.prefix}_payloads helpers for it and drives it as "
                             f"one pin, not a pin per field. Use bit members", "warning"))
     return out
+
+
+def _type_name(t) -> str:
+    """A payload type's name for a message: ``p::req_t``, or ``cls::req_t``
+    for a type declared in a class (a ``DataTypeMemberRef``)."""
+    if isinstance(t, ir.DataTypeMemberRef):
+        base = t.base
+        bname = (getattr(base, "ref_name", None) or getattr(base, "name", None) or "?")
+        return f"{bname.rsplit('::', 1)[-1]}::{t.member}"
+    return getattr(t, "ref_name", None) or "?"
 
 
 def _structs(ctx: ir.Context, b: BundleChannels):

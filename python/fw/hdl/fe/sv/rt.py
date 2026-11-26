@@ -27,10 +27,10 @@ from . import values as vx
 from .params import ParamArg
 from .objects import (BUNDLE, CFG_CONS, CFG_PUB, COMPONENT, MIRROR, MONITOR, Assoc, Binding, Conn,
                       Diag, ExternRec, FwBundle, FwCfg, FwComponent, FwEndpoint, FwObject, FwSignal,
-                      Listen, PinRule, Tie)
+                      FwXing, Listen, PinRule, Tie)
 
 _SIGNAL_DIR = {"fw_signal": None, "fw_input": "in", "fw_output": "out", "fw_inout": "inout"}
-_PROTO_API = {"fw_protocol_type_of", "fw_api_type_of", "fw_protocol_decl", "fw_protocol_family",
+_PROTO_API = {"fw_protocol_type_of", "fw_api_type_of", "fw_protocol_family",
               "fw_api_type", "fw_protocol_type", "fw_protocol"}
 _ROLE = {"fw_bundle": BUNDLE, "fw_mirror": MIRROR, "fw_monitor": MONITOR}
 # API endpoint classes: (port side, socket).
@@ -86,6 +86,9 @@ class FeRt:
         self.conns: List[Conn] = []
         self.ties: List[Tie] = []
         self.binds: List[Binding] = []
+        # Task-sync crossings (processes.md): (path, api, item type, depth).
+        # Recorded only; the side checks and lowering are not implemented.
+        self.xings: List[FwXing] = []
         # Configuration (rt-sv's __fw_rt_cfg): connect_up inner -> outer, and
         # connect sink side -> source side, over plain and configured ones.
         self.cfg_up: Dict[int, FwObject] = {}
@@ -331,6 +334,29 @@ class FeRt:
             self.interp.call_method(sv, "build")
         finally:
             self._tstack.pop()
+        return sv
+
+    # -- task-sync crossings (processes.md, "Task-sync crossings") -------
+    def create_xing(self, cls, api: str, name, sv_parent, depth) -> Any:
+        """``fw_to_sync`` / ``fw_from_sync`` ``create``: recorded under its
+        owner. Its methods run only in processes, which elaboration doesn't
+        run."""
+        name_sym = name if isinstance(name, Sym) else None
+        name = vx.to_str(name)
+        parent = self._parent(unwrap(sv_parent), name)
+        if parent is None:
+            raise ElabError(f"crossing {name!r} has no parent")
+        t = ty.type_param(cls, "T", raw=True)
+        ct = self._call_class(cls)
+        ttype = None
+        if ct is not None:
+            ttype = TType(t, tainted=True) if ct.tainted else ct.args.get("T", TType(t))
+        sv = self.interp.allocate(cls)
+        x = FwXing(name=name, parent=parent, sv=sv, cls=ty.canon(cls),
+                   type_name=ty.type_name(cls), dir=api[len("fw_"):], dtype=t,
+                   ttype=ttype, depth=vx.to_int(depth), ctx=self.ctx(), name_sym=name_sym)
+        if self._register(x):
+            self.xings.append(x)
         return sv
 
     # -- API endpoints and sockets (protocols.md) ------------------------
@@ -936,6 +962,9 @@ class FeIntrinsics(Intrinsics):
                 return rt.connect(this, a[0], "connect", this_sym)
             if name == "tie":
                 return rt.tie(this, a[0], this_sym)
+        elif api in ("fw_to_sync", "fw_from_sync"):
+            if name == "create":
+                return rt.create_xing(owner, api, a[0], a[1], a[2] if len(a) > 2 else 1)
         elif api in _ENDPOINT or api in _CFG_EP:
             if name == "create":
                 return rt.create_endpoint(owner, api, a[0], a[1])
@@ -1071,28 +1100,6 @@ class FeIntrinsics(Intrinsics):
             return p.protocol_get(owner, a[0])
         if api == "fw_api_type_of" and name == "get":
             return p.api_get(owner)
-        if api == "fw_protocol_decl":
-            if name == "api":
-                return p.decl_api(this, a[0], a[1])
-            if name == "prefix":
-                return p.decl_prefix(this, a[0])
-        if api == "fw_protocol_family":
-            return p.family_query(this, name)
-        if api in ("fw_api_type", "fw_api_type_of") and name in ("name", "family", "protocols"):
-            return p.api_query(this, name)
-        if api in ("fw_protocol_type", "fw_protocol_type_of") and name != "get":
-            if name == "abstractors":
-                return p.abstractors(this)
-            return p.protocol_query(this, name, a)
-        if api == "fw_protocol":
-            if name == "declare":
-                return None           # the default: no APIs
-            if name == "of":
-                return p.of(a[0])
-            if name == "role_of":
-                return p.role_of(a[0])
-            if name == "abstractor_for":
-                return p.abstractor_for(a[0], a[1])
         return NOT_HANDLED
 
     def call(self, interp, sub, this, args, named=None):

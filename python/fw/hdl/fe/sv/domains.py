@@ -495,11 +495,12 @@ def check_binds(rt) -> None:
 
 
 def passes(rt) -> None:
-    """The Zuspec domain passes (relation, resolution, crossing,
-    realization) over the design's concrete IR; their diagnostics become
+    """The Zuspec domain passes (relation, resolution, crossing, task
+    code's crossing ports, task-sync crossing sides, realization) over the design's concrete IR; their diagnostics become
     elaboration diagnostics. The realization is kept on ``rt.dom`` for
     emission. ``rt.dom.severity_opt`` overrides kinds' crossing severities."""
-    from zuspec.synth.passes.domains import Resolution, check_crossings, realize
+    from zuspec.synth.passes.domains import (Resolution, check_crossings, check_sync_xing,
+                                             check_xing, realize)
     from .ir_map import to_ir
     if rt.top is None or not rt.dom.kinds:
         return
@@ -507,6 +508,7 @@ def passes(rt) -> None:
         ctxt, top, _ = to_ir(rt, parameterize=False)
         res = Resolution(ctxt, top, rt.top.path)
         found = check_crossings(res, rt.dom.severity_opt)
+        found = found + check_xing(res).diags + check_sync_xing(res)
         r = realize(res)
     except Exception as e:      # an earlier error can leave the design unmappable
         if not rt.errors:

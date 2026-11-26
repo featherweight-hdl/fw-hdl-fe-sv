@@ -74,7 +74,7 @@ def test_gen_bind_text():
     assert "bind chain chain_fw_mon u_fw_mon (.in_valid(in_valid)," in sv
     tb = gen_tb(r, s, "chain", bind=True)
     assert "fw_rv_monitor#(bit[7:0]) mon_out;" in tb
-    assert "mon_in.p.connect(mon_in_pins);" in tb
+    assert "mon_in.pins.connect(mon_in_pins);" in tb
     assert "mon_" not in gen_tb(r, s, "chain")
 
 

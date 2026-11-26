@@ -76,7 +76,8 @@ from zuspec.fe.sv.interp.values import Sym, strip
 
 from . import types as ty
 from .objects import (BUNDLE, BUNDLE_KINDS, MIRROR, MONITOR, CFG_CONS, CFG_PUB, Diag,
-                      FwBundle, FwCfg, FwComponent, FwDomain, FwEndpoint, FwObject, FwSignal)
+                      FwBundle, FwCfg, FwComponent, FwDomain, FwEndpoint, FwObject, FwSignal,
+                      FwXing)
 from . import domains as dm
 
 _ROLE = {BUNDLE: ir.BundleRole.INITIATOR, MIRROR: ir.BundleRole.MIRROR,
@@ -235,6 +236,8 @@ def _ekey(e) -> Any:
     if isinstance(e, ir.DataTypeArray):
         return ["arr", _ekey(e.element_type),
                 e.size if e.size_expr is None else None, _ekey(e.size_expr)]
+    if isinstance(e, ir.DataTypeSyncXing):
+        return ["xing", e.direction.name, _ekey(e.element_type), e.depth]
     if isinstance(e, ir.Bind):
         return ["bind", _ekey(e.lhs), _ekey(e.rhs)]
     if isinstance(e, ir.GenerateFor):
@@ -629,7 +632,7 @@ class IrMapper:
     def _bundle_proto(self, b: FwBundle, tps) -> Optional[ir.ProtocolRef]:
         """The protocol of ``b``'s class. In a generic bundle type (template
         params ``tps``), a protocol parameter that the class's
-        ``fw_bundle_protocol(PROTO)`` passes one of those parameters by
+        ``fw_bundle_utils(C, PROTO)`` passes one of those parameters by
         name is written as it; any other is its value here."""
         rec = getattr(b, "proto", None)
         if rec is None:
@@ -662,6 +665,15 @@ class IrMapper:
             dt = ir.DataTypeArray(element_type=dt, size=array.size, size_expr=array.size_expr)
         return ir.Field(name=b.name if name is None else name, datatype=dt,
                         role=_ROLE[b.kind], inst_params=inst)
+
+    def _xing_field(self, x: FwXing, dtype: ir.DataType,
+                    name: Optional[str] = None) -> ir.Field:
+        """A task-to-sync crossing: a field of type ``DataTypeSyncXing``
+        (lowered to ready/valid ports by zuspec-synth)."""
+        d = ir.SyncXingDir.TO_SYNC if x.dir == "to_sync" else ir.SyncXingDir.FROM_SYNC
+        return ir.Field(name=x.name if name is None else name,
+                        datatype=ir.DataTypeSyncXing(direction=d, element_type=dtype,
+                                                     depth=x.depth))
 
     def _sig_type(self, s: FwSignal, o) -> ir.DataType:
         """The type of signal ``s`` in the code of ``o`` (None: concrete)."""
@@ -842,6 +854,8 @@ class IrMapper:
                 fields.append(_port(ch, self._type(ch.dtype)))
             elif isinstance(ch, FwBundle):
                 fields.append(self._bundle_field(ch, None))
+            elif isinstance(ch, FwXing):
+                fields.append(self._xing_field(ch, self._type(ch.dtype)))
             elif isinstance(ch, FwComponent):
                 fields.append(ir.Field(name=ch.name,
                                        datatype=ir.DataTypeRef(ref_name=self.type_of[id(ch)]),
@@ -863,7 +877,8 @@ class IrMapper:
 
     def _procs(self, c: FwComponent, t: ir.DataTypeComponent) -> None:
         """``c``'s step and comb blocks (zuspec-fe-sv ``ProcMapper``, as a
-        back end lowering to RTL sees them) as ``t.proc_blocks``. The class
+        back end lowering to RTL sees them), and the task block of its
+        ``run()`` (what it reads and writes), as ``t.proc_blocks``. The class
         properties they use that are not yet fields (component state) are
         added as fields. A step block runs in the component's clock domain
         and, when it has a reset branch or reads ``in_reset``, its reset
@@ -884,7 +899,8 @@ class IrMapper:
             names[n] = len(t.fields) + len(state)
             state.append(ir.Field(name=n, datatype=self._type(mt)))
         rep = ErrorReporter()
-        blocks = ProcMapper(reporter=rep, fields=names, emit=True).map(c.cls)
+        blocks = ProcMapper(reporter=rep, fields=names, emit=True,
+                            type_fn=self._type).map(c.cls)
         for e in rep.errors:
             code, _, msg = e.message.partition(": ")
             if not code.startswith("FW-"):
@@ -897,8 +913,11 @@ class IrMapper:
                 path = f"{c.path}.{where.partition('.')[2]}"
             self.diags.append(Diag(code, path, msg, sev))
         # FW-E-WRITE-IN: a block writes a port that is an input as seen
-        # from the component (a mirror's valid, say)
+        # from the component (a mirror's valid, say). Task code may drive a
+        # child's input (check_xing checks its scope).
         for b in blocks:
+            if b.kind == ir.ProcKind.TASK:
+                continue
             for p in b.writes:
                 o = c
                 for n in p:
@@ -1228,6 +1247,11 @@ class IrMapper:
                 dt = ir.DataTypeArray(element_type=dt, size=array.size,
                                       size_expr=array.size_expr)
             return _port(ch, dt, name)
+        if isinstance(ch, FwXing):
+            if array is not None:
+                raise NotParam(f"{ch.path}: a crossing cannot be created in a loop over "
+                               f"parameters")
+            return self._xing_field(ch, self._sig_type(ch, c), name)
         return self._bundle_field(ch, c, genvars, name=name, array=array)
 
     # -- emission of the region tree ----------------------------------------
@@ -1622,6 +1646,8 @@ class IrMapper:
                 t.api_endpoints.append(ir.ApiEndpoint(
                     name=".".join(ch.rel_path(c)), kind=kind,
                     api=_base_name(a) if a is not None else None,
+                    api_params=_api_params(a) if a is not None else {},
+                    api_scope=ty.package_of(ty.canon(a)) if a is not None else None,
                     imp=(self._obj_path(c, ch.imp) or []) if ch.imp is not None else []))
             elif isinstance(ch, FwCfg):
                 dt = self._type(ty.type_param(ch.cls, "T"))
@@ -2126,7 +2152,7 @@ def _common_scope(a: FwObject, b: FwObject) -> Optional[FwComponent]:
 
 def _proto_args(rt, btype, names: List[str]) -> Dict[str, str]:
     """The protocol parameters (``names``, in order) that bundle class
-    ``btype``'s ``fw_bundle_protocol(PROTO)`` passes as a bare name, by
+    ``btype``'s ``fw_bundle_utils(C, PROTO)`` passes as a bare name, by
     parameter: ``test_rv_proto #(W)`` -> ``{"W": "W"}``. From the syntax
     of ``__fw_bundle_protocol``'s return."""
     sub = rt.interp.find_method(ty.canon(btype), "__fw_bundle_protocol")
@@ -2163,6 +2189,16 @@ def _find_syntax(n, kind: str):
         if r is not None:
             return r
     return None
+
+
+def _api_params(cls) -> Dict[str, Any]:
+    """An API specialization's parameters by name, as ``_proto_ref``'s;
+    {} for an API that is not parameterized."""
+    from .protocols import class_params
+    if getattr(ty.canon(cls), "genericClass", None) is None:
+        return {}
+    return {k: ir.DataTypeRef(ref_name=v) if isinstance(v, str) else ir.ExprConstant(value=v)
+            for k, v in class_params(cls).items()}
 
 
 def _proto_ref(rec) -> ir.ProtocolRef:

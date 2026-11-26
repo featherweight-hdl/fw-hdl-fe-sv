@@ -47,32 +47,37 @@
     `fw_component_utils(this_t)
 
 // A protocol's handle: fe-sv's intrinsic for fw_protocol_type_of::get
-// returns one object per class and runs its declare() the first time.
-`define fw_protocol_utils(C) \
+// returns one object per class and registers the APIs its typedefs name
+// the first time.
+`define fw_protocol_utils(C, REQ=fw_hdl_pkg::fw_no_api, RSP=fw_hdl_pkg::fw_no_api) \
+    typedef REQ __fw_req_api; \
+    typedef RSP __fw_rsp_api; \
     static function fw_protocol_type get_type(); \
         return fw_protocol_type_of #(C)::get(`"C`"); \
     endfunction
 
-`define fw_protocol_param_utils(C) \
+`define fw_protocol_param_utils(C, REQ=fw_hdl_pkg::fw_no_api, RSP=fw_hdl_pkg::fw_no_api) \
+    typedef REQ __fw_req_api; \
+    typedef RSP __fw_rsp_api; \
     static function fw_protocol_type get_type(); \
         return fw_protocol_type_of #(this_t)::get(`"C`"); \
     endfunction
 
+`define fw_protocol_prefix(S) \
+    localparam string __fw_prefix = S;
+
 // fe-sv reads the __fw_ members below to register transactors,
-// abstractors and bundle protocols. __fw_ctor names the class's
-// fw_ctor_of, so the abstractors() and abstractor_for queries can return
-// one for a class the design names but never creates.
-`define fw_xtor_utils(C, PROTO) \
+// abstractors and bundle protocols. A transactor's
+// protocol is its base class's protocol() (fw_xtor_initiator/target/
+// monitor), its role the base class's.
+`define fw_xtor_utils(C) \
     `fw_component_utils(C) \
     static function fw_protocol_type __fw_xtor_protocol(); \
-        return PROTO::get_type(); \
-    endfunction \
-    static function fw_ctor #(fw_component) __fw_ctor(); \
-        return fw_ctor_of #(fw_component, C)::get(); \
+        return protocol(); \
     endfunction
 
-`define fw_xtor_param_utils(C, PROTO) \
-    `fw_xtor_utils(this_t, PROTO)
+`define fw_xtor_param_utils(C) \
+    `fw_xtor_utils(this_t)
 
 `define fw_abstractor_utils(C, FROM, TO) \
     `fw_component_utils(C) \
@@ -81,15 +86,15 @@
     endfunction \
     static function fw_protocol_type __fw_abs_to(); \
         return TO::get_type(); \
-    endfunction \
-    static function fw_ctor #(fw_component) __fw_ctor(); \
-        return fw_ctor_of #(fw_component, C)::get(); \
     endfunction
 
 `define fw_abstractor_param_utils(C, FROM, TO) \
     `fw_abstractor_utils(this_t, FROM, TO)
 
-`define fw_bundle_protocol(PROTO) \
+`define fw_bundle_utils(C, PROTO) \
+    typedef PROTO __fw_proto; \
+    typedef __fw_proto::__fw_req_api __fw_req_api; \
+    typedef __fw_proto::__fw_rsp_api __fw_rsp_api; \
     static function fw_protocol_type __fw_bundle_protocol(); \
         return PROTO::get_type(); \
     endfunction

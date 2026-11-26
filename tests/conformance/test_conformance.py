@@ -18,11 +18,23 @@ from fw.hdl.fe.sv.netlist import canonical
 
 # The optional features of the spec that fe-sv implements (meta.json
 # "features").
-FEATURES = {"domains", "protocols"}
+FEATURES = {"domains", "protocols", "processes"}
 
 # Scenarios that need a part of a feature still to come
-# (core-domains-plan.md §9). None now; kept for the steps ahead.
-PENDING: dict = {}
+# (core-domains-plan.md §9). ``processes``: fe-sv reports the crossing-port
+# checks (``check_xing``) when it elaborates; the process-block checks of
+# zuspec-fe-sv's ProcMapper reach only the emit path, and some diagnostics
+# exist only at run time.
+_RUN_TIME = "a run-time diagnostic"
+_PROC_DIAGS = "ProcMapper's diagnostics at elaboration (now emit only)"
+PENDING: dict = {
+    "edge_period_bad": _RUN_TIME,
+    "xing_drive_twice": _RUN_TIME,
+    "proc_comb_loop": _PROC_DIAGS,
+    "proc_step_domains": _PROC_DIAGS,
+    "proc_write_in": _PROC_DIAGS,
+    "proc_write_multi": _PROC_DIAGS,
+}
 
 
 def _scenarios():
