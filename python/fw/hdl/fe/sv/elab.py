@@ -6,6 +6,12 @@
     if r.ok:
         ctxt, top = r.to_ir()
 
+With ``lower=True`` the top is a lowering top (protocols.md, "Resolution"):
+a port of a hand-off-only target (a component implementing ``fw_run_if``
+whose run() only hands off) may stay unbound, which :meth:`ElabResult.to_ir`
+checks. Without it (the default: simulation, a netlist) every port must be
+bound, and an unbound one is ``FW-E-SOCK-UNBOUND`` from elaboration.
+
 ``top`` is the top class, as SV type text. ``rtl`` lists the RTL sources of
 the extern modules, used to check pin maps against module headers (§3.7).
 """
@@ -86,15 +92,26 @@ class ElabResult:
         the components that must be specialized get an informational
         diagnostic in :attr:`ir_diags`, an error with ``require_param``
         (which then raises :class:`ElabError`). Without it, one IR type per
-        specialization (M4/M5)."""
+        specialization (M4/M5).
+
+        Lowering's own checks come first in :attr:`ir_diags` (zuspec-synth
+        ``check_lowering``): a top with no reset domain is
+        ``FW-E-DOM-NONE``; a port left unbound is ``FW-E-SOCK-UNBOUND``
+        unless it is a hand-off target's (protocols.md, "Resolution"). Only
+        an elaboration with ``lower=True`` leaves such a port to this check:
+        otherwise elaboration has already reported it."""
+        from .domains import lower_checks
         from .ir_map import to_ir
         if not self.ok:
             raise ElabError("elaboration failed: " + "; ".join(map(str, self.diags)))
+        low = self.rt.lower_diags
+        if low is None:
+            low = lower_checks(self.rt)
         ctxt, top, diags = to_ir(self.rt, parameterize, require_param)
-        self.ir_diags = diags
-        errs = [d for d in diags if d.severity == "error"]
+        self.ir_diags = list(low) + diags
+        errs = [d for d in self.ir_diags if d.severity == "error"]
         if errs:
-            raise ElabError("parameterized emission: " + "; ".join(map(str, errs)))
+            raise ElabError("lowering: " + "; ".join(map(str, errs)))
         return ctxt, top
 
     def netlist(self) -> dict:
@@ -109,10 +126,12 @@ def elaborate(files: Sequence[str], top: str, *,
               incdirs: Sequence[str] = (), defines: Optional[Dict[str, str]] = None,
               rtl: Sequence[str] = (), rtl_incdirs: Sequence[str] = (),
               spec: Optional[str] = None, top_name: str = "top",
-              domain_severity=None) -> ElabResult:
+              domain_severity=None, lower: bool = False) -> ElabResult:
     """Elaborate ``top``. ``domain_severity`` overrides kinds' crossing
     severities: ``{"fw_reset_kind": {"unrelated": "warning"}}``, or the text
-    ``fw_reset_kind.unrelated=warning,...``; ``"none"`` silences."""
+    ``fw_reset_kind.unrelated=warning,...``; ``"none"`` silences.
+    ``lower``: ``top`` is a lowering top, whose hand-off targets' ports may
+    stay unbound (see the module)."""
     from zuspec.synth.passes.domains import severity_option
     sev = severity_option(domain_severity)        # ValueError on a bad option
     api = Api(spec)
@@ -132,6 +151,7 @@ def elaborate(files: Sequence[str], top: str, *,
     rt.headers = Headers(rtl, rtl_incdirs, defines)
     rt.interp = Interpreter(comp, FeIntrinsics(rt))
     rt.dom.severity_opt = sev
+    rt.lower = lower
     try:
         rt.elaborate(cls, top_name)
     except (ElabError, InterpError) as e:

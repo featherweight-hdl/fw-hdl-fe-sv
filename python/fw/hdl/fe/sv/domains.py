@@ -494,29 +494,60 @@ def check_binds(rt) -> None:
                                  sev))
 
 
+def lower_checks(rt, res=None) -> List[Diag]:
+    """The lowering-only diagnostics (zuspec-synth ``check_lowering``: no
+    reset domain at the top, an unbound port that is not a hand-off
+    target's), kept on ``rt.lower_diags``; over ``res`` (a
+    :class:`Resolution` of the concrete IR), else a fresh one."""
+    from zuspec.synth.passes.lower_check import check_lowering
+    if res is None:
+        from zuspec.synth.passes.domains import Resolution
+        from .ir_map import to_ir
+        ctxt, top, _ = to_ir(rt, parameterize=False)
+        res = Resolution(ctxt, top, rt.top.path)
+    rt.lower_diags = [Diag(d.id, d.path, d.msg, d.severity) for d in check_lowering(res)]
+    return rt.lower_diags
+
+
 def passes(rt) -> None:
-    """The Zuspec domain passes (relation, resolution, crossing, task
-    code's crossing ports, task-sync crossing sides, realization) over the design's concrete IR; their diagnostics become
-    elaboration diagnostics. The realization is kept on ``rt.dom`` for
-    emission. ``rt.dom.severity_opt`` overrides kinds' crossing severities."""
+    """The Zuspec passes over the design's concrete IR; their diagnostics
+    become elaboration diagnostics. Task code's signal access
+    (``check_task_signal``, ``FW-E-TASK-SIGNAL``) runs on every design and
+    in ``explore()`` runs; the domain passes (relation, resolution,
+    crossing, task-sync crossing sides, realization) on a design with
+    domain kinds, not in ``explore()`` runs (their domains are borrowed).
+    The realization is kept on ``rt.dom`` for emission. The lowering-only
+    checks (``check_lowering``: no reset domain at the top, unbound ports
+    of hand-off targets) go to ``rt.lower_diags``, for ``to_ir()``.
+    ``rt.dom.severity_opt`` overrides kinds' crossing severities."""
     from zuspec.synth.passes.domains import (Resolution, check_crossings, check_sync_xing,
-                                             check_xing, realize)
+                                             realize)
+    from zuspec.synth.passes.task_signal import check_task_signal
     from .ir_map import to_ir
-    if rt.top is None or not rt.dom.kinds:
+    if rt.top is None:
         return
+    doms = bool(rt.dom.kinds) and not rt.force
+    r = None
     try:
         ctxt, top, _ = to_ir(rt, parameterize=False)
         res = Resolution(ctxt, top, rt.top.path)
-        found = check_crossings(res, rt.dom.severity_opt)
-        found = found + check_xing(res).diags + check_sync_xing(res)
-        r = realize(res)
+        found = check_task_signal(res)
+        if not rt.force:          # what lowering reports (ElabResult.to_ir)
+            lower_checks(rt, res)
+        if doms:
+            found = found + check_crossings(res, rt.dom.severity_opt) + check_sync_xing(res)
+            r = realize(res)
     except Exception as e:      # an earlier error can leave the design unmappable
-        if not rt.errors:
+        # Without domain passes to run, an unmappable design is left to
+        # emission to report (as before the task-code check ran here).
+        if doms and not rt.errors:
             rt.error("FW-E-ELAB", rt.top.path, f"domain passes: {e}")
         return
-    rt.dom.realization = r
+    if r is not None:
+        rt.dom.realization = r
+        found = found + r.diags
     bound = {w.a.path for w in rt.dom.waivers if w.matched}     # matched by check_binds
-    for d in found + r.diags:
+    for d in found:
         if d.id == "FW-W-DOM-WAIVE" and d.path in bound:
             continue
         rt.diags.append(Diag(d.id, d.path, d.msg, d.severity))

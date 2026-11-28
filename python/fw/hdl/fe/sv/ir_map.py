@@ -878,7 +878,9 @@ class IrMapper:
     def _procs(self, c: FwComponent, t: ir.DataTypeComponent) -> None:
         """``c``'s step and comb blocks (zuspec-fe-sv ``ProcMapper``, as a
         back end lowering to RTL sees them), and the task block of its
-        ``run()`` (what it reads and writes), as ``t.proc_blocks``. The class
+        ``run()`` (what it reads and writes), as ``t.proc_blocks``; its API
+        implementations that touch signals or call through ports, as
+        ``t.api_impls``. The class
         properties they use that are not yet fields (component state) are
         added as fields. A step block runs in the component's clock domain
         and, when it has a reset branch or reads ``in_reset``, its reset
@@ -899,8 +901,9 @@ class IrMapper:
             names[n] = len(t.fields) + len(state)
             state.append(ir.Field(name=n, datatype=self._type(mt)))
         rep = ErrorReporter()
-        blocks = ProcMapper(reporter=rep, fields=names, emit=True,
-                            type_fn=self._type).map(c.cls)
+        pm = ProcMapper(reporter=rep, fields=names, emit=True, type_fn=self._type)
+        blocks = pm.map(c.cls)
+        t.api_impls = pm.api_impls
         for e in rep.errors:
             code, _, msg = e.message.partition(": ")
             if not code.startswith("FW-"):
@@ -913,8 +916,8 @@ class IrMapper:
                 path = f"{c.path}.{where.partition('.')[2]}"
             self.diags.append(Diag(code, path, msg, sev))
         # FW-E-WRITE-IN: a block writes a port that is an input as seen
-        # from the component (a mirror's valid, say). Task code may drive a
-        # child's input (check_xing checks its scope).
+        # from the component (a mirror's valid, say). A task block's write
+        # is FW-E-TASK-SIGNAL (zuspec-synth check_task_signal), not this.
         for b in blocks:
             if b.kind == ir.ProcKind.TASK:
                 continue
@@ -1024,7 +1027,11 @@ class IrMapper:
                 if len(runs) >= MAX_RUNS:
                     raise NotParam(f"more than {MAX_RUNS} combinations of branch arms on "
                                    f"parameters to explore")
-                top, errs = self.rt.explore(r, f2)
+                top, errs, task = self.rt.explore(r, f2)
+                # Task code of the explored arm (FW-E-TASK-SIGNAL) that the
+                # design's own elaboration did not report.
+                have = {(d.id, d.path, d.msg) for d in self.rt.diags + self.diags}
+                self.diags.extend(d for d in task if (d.id, d.path, d.msg) not in have)
                 if top is None or errs:
                     why = str(errs[0]) if errs else "no component"
                     raise NotParam(f"the arm of the branch on parameters at {f.where} that did not run "

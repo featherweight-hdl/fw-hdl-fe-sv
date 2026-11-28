@@ -96,6 +96,17 @@ class FeRt:
         self.listens: List[Listen] = []       # add_listener, in call order
         self.overrides: List[Override] = []
         self.diags: List[Diag] = []
+        # Diagnostics only lowering reports (zuspec-synth check_lowering):
+        # ElabResult.to_ir() raises them; elaboration alone does not.
+        self.lower_diags: Optional[List[Diag]] = None
+        # A lowering top (elaborate(lower=True)): a bare port of a component
+        # implementing fw_run_if may stay unbound if its run() is hand-off
+        # only, which check_lowering decides; otherwise (simulation, a
+        # netlist) every port must be bound (protocols.md, "Resolution").
+        self.lower = False
+        # Ports left unbound whose owner implements fw_run_if, when lower:
+        # legal when its run() is hand-off only (check_lowering).
+        self.deferred_unbound: List[str] = []
         self._by_sv: Dict[int, FwObject] = {}
         self._ctors: Dict[str, Any] = {}      # fw_ctor_of specialization -> its object
         self._rules: Dict[int, PinRule] = {}
@@ -416,7 +427,14 @@ class FeRt:
 
     def check_api(self) -> None:
         """FW-E-SOCK-UNBOUND: a port that reaches no export; a socket the
-        outermost socket of whose connect_up chain has no peer."""
+        outermost socket of whose connect_up chain has no peer. At a
+        lowering top (``self.lower``) a bare port of a component
+        implementing ``fw_run_if`` is deferred to lowering
+        (``deferred_unbound``; protocols.md, "Resolution"): it may stay
+        unbound when its run() is hand-off only, which zuspec-synth
+        ``check_lowering`` decides on the IR. Otherwise it is an error
+        here, as in simulation."""
+        from zuspec.fe.sv.proc_mapper import RUN_IF, implemented
         for e in sorted((o for o in self._by_sv.values() if isinstance(o, FwEndpoint)),
                         key=lambda o: o.seq):
             if not e.must:
@@ -432,6 +450,10 @@ class FeRt:
                     x, n = x.up, n + 1
                 if x is not None and not x.out:
                     continue
+            if self.lower and not e.sock and not e.cfg \
+                    and RUN_IF in implemented(e.scope.cls):
+                self.deferred_unbound.append(e.path)
+                continue
             self.error("FW-E-SOCK-UNBOUND", e.path, "resolves to no export")
 
     # -- configuration (protocols.md, "Configuration") --------------------
@@ -793,9 +815,12 @@ class FeRt:
     def explore(self, c: FwComponent, force: Dict[str, bool]):
         """Elaborate ``c``'s class on its own, as a top, with ``c``'s params
         value, taking the arms in ``force`` at the traced ifs of its own code
-        (:func:`ir_map.cond_key` of the condition -> its value). Returns ``(top, errors)``: the top stands for
-        ``c`` (its path is ``c``'s); ``errors`` are the elaboration's
-        error diagnostics (the run is unusable if there are any)."""
+        (:func:`ir_map.cond_key` of the condition -> its value). Returns
+        ``(top, errors, task)``: the top stands for ``c`` (its path is
+        ``c``'s); ``errors`` are the elaboration's error diagnostics (the
+        run is unusable if there are any) but ``FW-E-TASK-SIGNAL``, which
+        is ``task``: the explored arm's code is the design's, so the
+        caller reports them (``ir_map``)."""
         alt = FeRt(None, self.comp)
         alt.extern_methods = self.extern_methods
         alt.headers = self.headers
@@ -803,6 +828,7 @@ class FeRt:
         from zuspec.fe.sv.interp import Interpreter
         alt.interp = Interpreter(self.comp, FeIntrinsics(alt))
         alt.force = dict(force)
+        alt.lower = self.lower
         alt.dom.kinds.update(self.dom.kinds)
 
         def seed(top):
@@ -827,7 +853,8 @@ class FeRt:
                           else None, path_alias=c.path, seed=seed)
         except (ElabError, InterpError) as e:
             alt.error("FW-E-ELAB", c.path, str(e))
-        return alt.top, alt.errors
+        task = [d for d in alt.errors if d.id == "FW-E-TASK-SIGNAL"]
+        return alt.top, [d for d in alt.errors if d.id != "FW-E-TASK-SIGNAL"], task
 
     def _override_matches(self, o: Override, c: FwComponent) -> bool:
         if c.params_type is None or not o.ptype.isMatching(c.params_type):

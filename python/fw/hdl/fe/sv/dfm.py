@@ -93,7 +93,8 @@ async def Elaborate(ctxt: TaskRunCtxt, input: TaskDataInput) -> TaskDataResult:
     try:
         r = elaborate(files, p.top, incdirs=incdirs, defines=defines, rtl=rtl,
                       rtl_incdirs=rtl_inc, spec=p.spec or None,
-                      domain_severity=p.domain_severity or None)
+                      domain_severity=p.domain_severity or None,
+                      lower=bool(getattr(p, "lower", False)))
     except ValueError as e:                     # a bad domain_severity
         return TaskDataResult(status=1, changed=False, output=[], markers=[_error(str(e))])
     markers = _diag_markers(r.diags)

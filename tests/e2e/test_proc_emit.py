@@ -76,7 +76,7 @@ def test_lint(tmp_path, name):
     assert bad == [], lint.stderr
 
 
-@pytest.mark.parametrize("name", ["proc_write_in", "proc_write_multi"])
+@pytest.mark.parametrize("name", ["proc_write_in", "proc_write_multi", "xing_write_multi"])
 def test_expected_diags(name):
     """A scenario that expects diagnostics gets them, by id and path, from
     lowering (and lowering stops)."""

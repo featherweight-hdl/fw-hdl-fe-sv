@@ -15,7 +15,10 @@ def test_timed_chan_components():
     comps = {o["path"]: o["type"] for o in n["objects"] if o["kind"] == "component"}
     assert comps["top.f"] == "uart_tx_chan"
     assert comps["top.x"] == "uart_txrx_chan"
-    assert set(comps) == {"top", "top.rg", "top.d", "top.f", "top.v", "top.ua", "top.x", "top.ub"}
+    # The receivers' children are the conformance recorders (test_rec).
+    assert {p for p in comps if p.count(".") <= 1} == {
+        "top", "top.rg", "top.d", "top.f", "top.v", "top.ua", "top.x", "top.ub"}
+    assert all(comps[p].startswith("test_rec") for p in comps if p.count(".") > 1)
     cfg = {(b["from"], b["to"]) for b in n["bindings"] if b["kind"] == "cfg"}
     assert cfg == {("top.d.p", "top.f.dev"), ("top.f.vip", "top.v.e"),
                    ("top.ua.s", "top.x.a"), ("top.ub.s", "top.x.b")}

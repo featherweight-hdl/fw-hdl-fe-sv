@@ -48,6 +48,13 @@ package:
           ``warning`` or ``error`` (``none`` silences).
         type: map
         value: {}
+      lower:
+        doc: |
+          The top is a lowering top: a port of a hand-off-only target (its
+          run() only hands off) may stay unbound (protocols.md,
+          "Resolution"). Off, every port must be bound, as in simulation.
+        type: bool
+        value: false
     shell: pytask
     run: fw.hdl.fe.sv.dfm.Elaborate
 
