@@ -131,6 +131,8 @@ def emit_xtor(ctxt: ir.Context, top: str, xtor: str, out_dir, *,
         fs[0].write_text(em.interface())
         fs[1].write_text(em.shell())
         (out / f"{bridge}.svh").write_text(br.class_text())
+        for f, text in br.extra_files().items():
+            (out / f).write_text(text)
         pkg.write_text(br.package_text())
         return fs
 

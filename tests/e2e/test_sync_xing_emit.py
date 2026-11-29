@@ -2,8 +2,10 @@
 S4; zuspec-synth ``sync_xing_lower``): the ports, the comb block that
 drives the handshake from a step's control flow, port lifting to the top,
 and that the result lints clean under ``verilator -Wall``."""
+import importlib.util
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -261,3 +263,240 @@ def test_xtor_shell_lint(tmp_path):
     msgs = [l for l in p.stderr.splitlines() if l.startswith("%Warning")]
     # The core's rsps_ready as in test_lint; nothing in the interface or shell.
     assert all("own_xtor_core.sv" in m and "'rsps_ready'" in m for m in msgs), p.stderr
+
+
+# A notify crossing (processes.md, "Notify crossings"): out of reset, give
+# each edge the count is odd; no ready port, the subscribers are not in the
+# module.
+NOTIFY = """
+    class own extends fw_component implements fw_step_if;
+        `fw_component_utils(own)
+        fw_sync_notify #(bit [7:0]) seen;
+        fw_output #(bit [7:0]) cnt;
+        virtual function void build();
+            seen = fw_sync_notify #(bit [7:0])::create("seen", this);
+            cnt  = fw_output #(bit [7:0])::create("cnt", this);
+        endfunction
+        virtual function void step();
+            if (fw_reset_domain::in_reset(this))
+                cnt.write(0);
+            else begin
+                cnt.write(cnt.read() + 8'd1);
+                if (cnt.read()[0])
+                    seen.give(cnt.read());
+            end
+        endfunction
+    endclass
+"""
+
+
+def test_notify_ports(tmp_path):
+    _, text = _emit(tmp_path, NOTIFY)
+    assert "output logic seen_valid" in text, text
+    assert "output logic [7:0] seen_data" in text, text
+    assert "seen_ready" not in text, text
+    comb = text[text.index("// step_xing"):]
+    assert "seen_valid = 1;" in comb and "seen_data = cnt;" in comb, comb
+    top = (tmp_path / "gen" / "ptop.sv").read_text()
+    assert "output logic u_seen_valid" in top, top
+
+
+@needs_verilator
+def test_notify_lint(tmp_path):
+    res, _ = _emit(tmp_path, NOTIFY)
+    files = res.filelist.read_text().split()
+    p = subprocess.run(["verilator", "--lint-only", "-Wall", "--top-module", "ptop"] + files,
+                       capture_output=True, text=True, cwd=tmp_path)
+    msgs = [l for l in p.stderr.splitlines() if l.startswith("%Warning")]
+    assert msgs == [], p.stderr
+
+
+def _notify_xtor(tmp_path, flavor):
+    from fw.hdl.fe.sv.emit import emit_xtor
+    src = tmp_path / "xs.sv"
+    src.write_text(HEAD + NOTIFY + TAIL)
+    r = elaborate([str(src)], top="xs::top", incdirs=[str(LIB)])
+    assert r.ok, "\n".join(map(str, r.diags))
+    ctxt, top = r.to_ir()
+    return emit_xtor(ctxt, top, "own", tmp_path / "gen", flavor=flavor)
+
+
+def test_notify_xtor(tmp_path):
+    # Step 5 of sync-fn-crossing.md: the interface's seen_next returns the
+    # item of the next edge with one; the bridge holds the subscribers
+    # (fw_notify_if, typed as the class model's item) and run() forks the
+    # delivery.
+    _notify_xtor(tmp_path, "fw-hdl")
+    gen = tmp_path / "gen"
+    itf = (gen / "own_xtor_if.sv").read_text()
+    assert "task automatic seen_next(output logic [7:0] item);" in itf, itf
+    assert "seen_ready" not in itf, itf
+    sh = (gen / "own_xtor.sv").read_text()
+    assert ".seen_valid(u_if.seen_valid)" in sh and ".seen_data(u_if.seen_data)" in sh, sh
+    cls = (gen / "own_bridge.svh").read_text()
+    assert "class own_bridge extends fw_component implements fw_run_if;" in cls, cls
+    assert "function void seen_subscribe(fw_notify_if #(bit [7:0]) s);" in cls, cls
+    assert "vif.seen_next(item);" in cls and "seen_deliver();" in cls, cls
+
+
+# A plain-SV bench for the plain bridge: out of reset, the core gives its
+# count at each edge where the count is odd; the subscriber checks each
+# item against the core's cnt as it arrives (cnt changes at the edge after
+# the delivery, so a late item would not match).
+NOTIFY_TB = """
+`timescale 1ns/1ps
+module tb;
+    import own_bridge_pkg::*;
+    bit clk;
+    logic rst = 1;
+    logic [7:0] cnt;
+    always #5 clk = ~clk;
+    own_xtor dut(.clk(clk), .rst(rst), .cnt(cnt));
+    class rec implements own_bridge_seen_sub;
+        string s = "R";
+        int bad;
+        virtual function void notify(input bit [7:0] t);
+            s = {s, $sformatf(" %0d", t)};
+            if (t != tb.cnt) bad++;
+        endfunction
+    endclass
+    own_bridge b;
+    rec r;
+    initial begin
+        b = new(dut.u_if);
+        r = new;
+        b.seen_subscribe(r);
+        fork b.run(); join_none
+        repeat (3) @(posedge clk);
+        rst <= 0;
+        repeat (12) @(posedge clk);
+        $display("%s bad %0d", r.s, r.bad);
+        $finish;
+    end
+endmodule
+"""
+
+
+@needs_verilator
+def test_notify_xtor_plain_sim(tmp_path):
+    res = _notify_xtor(tmp_path, "plain")
+    gen = tmp_path / "gen"
+    (tmp_path / "tb.sv").write_text(NOTIFY_TB)
+    files = res.filelist.read_text().split() + [str(res.bridge), str(tmp_path / "tb.sv")]
+    obj = tmp_path / "obj"
+    p = subprocess.run(["verilator", "--binary", "-Wno-fatal", "-Wno-lint", "-Wno-style",
+                        f"-I{gen}", "--top-module", "tb", "-Mdir", str(obj), "-o", "Vtb"]
+                       + files, capture_output=True, text=True, cwd=tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    p = subprocess.run([str(obj / "Vtb")], capture_output=True, text=True)
+    got = [l for l in p.stdout.splitlines() if l.startswith("R ")]
+    assert got == ["R 1 3 5 7 9 bad 0"], p.stdout
+
+
+# The fw-hdl bridge on fw-hdl-rt-sv: the same check, the subscriber an
+# fw_notify_if of the class model's item type.
+NOTIFY_FW_TB = """
+`timescale 1ns/1ps
+`include "fw_hdl_macros.svh"
+package ntb_pkg;
+    import fw_hdl_pkg::*;
+    import own_bridge_pkg::*;
+    class top_c extends fw_component;
+        `fw_component_utils(top_c)
+        fw_clock_domain clk;
+        own_bridge      b;
+        virtual function void build();
+            clk = fw_clock_domain::create("clk", this, fw_clock_kind::root(10ns));
+            fw_clock_domain::set(this, clk);
+            b = own_bridge::create("b", this);
+        endfunction
+    endclass
+endpackage
+
+module tb;
+    import fw_hdl_pkg::*;
+    import ntb_pkg::*;
+    bit clk;
+    logic rst = 1;
+    logic [7:0] cnt;
+    always #5 clk = ~clk;
+    own_xtor dut(.clk(clk), .rst(rst), .cnt(cnt));
+    fw_pin_bridge #(bit, "top.clk") b_clk(.i(clk), .o());
+    class rec implements fw_notify_if #(bit [7:0]);
+        string s = "R";
+        int bad;
+        virtual function void notify(input bit [7:0] t);
+            s = {s, $sformatf(" %0d", t)};
+            if (t != tb.cnt) bad++;
+        endfunction
+    endclass
+    top_c t;
+    rec r;
+    initial begin
+        t = top_c::create("top", null);
+        void'(__fw_rt::elaborate(t));
+        t.b.vif = dut.u_if;
+        r = new;
+        t.b.seen_subscribe(r);
+        repeat (3) @(posedge clk);
+        rst <= 0;
+        repeat (12) @(posedge clk);
+        $display("%s bad %0d", r.s, r.bad);
+        foreach (__fw_rt::diags[i]) $display("D %s %s", __fw_rt::diags[i].id, __fw_rt::diags[i].path);
+        $finish;
+    end
+endmodule
+"""
+
+
+@needs_verilator
+def test_notify_xtor_fw_sim(tmp_path):
+    res = _notify_xtor(tmp_path, "fw-hdl")
+    gen = tmp_path / "gen"
+    rt = Path(__file__).resolve().parents[3] / "fw-hdl-rt-sv" / "sv"
+    spec = spec_dir()
+    (tmp_path / "tb.sv").write_text(NOTIFY_FW_TB)
+    files = [str(rt / "fw_hdl_pkg.sv"), str(rt / "fw_pin_bridge.sv")] \
+        + res.filelist.read_text().split() + [str(res.bridge), str(tmp_path / "tb.sv")]
+    obj = tmp_path / "obj"
+    p = subprocess.run(["verilator", "--binary", "-Wno-fatal", "-Wno-lint", "-Wno-style",
+                        f"-I{gen}", f"-I{rt}", f"-I{spec / 'bindings' / 'sv'}",
+                        "--top-module", "tb", "-Mdir", str(obj), "-o", "Vtb"]
+                       + files, capture_output=True, text=True, cwd=tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+    p = subprocess.run([str(obj / "Vtb")], capture_output=True, text=True)
+    got = [l for l in p.stdout.splitlines() if l.startswith(("R ", "D "))]
+    assert got == ["R 1 3 5 7 9 bad 0"], p.stdout
+
+
+@needs_verilator
+@pytest.mark.skipif(importlib.util.find_spec("cocotb") is None, reason="cocotb not installed")
+@pytest.mark.parametrize("wait", ["event", "edge"])
+def test_notify_xtor_cocotb(tmp_path, monkeypatch, wait):
+    # The cocotb bridge: seen_subscribe(fn), fn called with each item
+    # after the edge the core gives it at, in both wait modes.
+    from cocotb_tools.runner import get_runner
+    from fw.hdl.fe.sv.emit import emit_xtor
+    src = tmp_path / "xs.sv"
+    src.write_text(HEAD + NOTIFY + TAIL)
+    r = elaborate([str(src)], top="xs::top", incdirs=[str(LIB)])
+    assert r.ok, "\n".join(map(str, r.diags))
+    ctxt, top = r.to_ir()
+    gen = tmp_path / "gen"
+    res = emit_xtor(ctxt, top, "own", gen, flavor="cocotb", cocotb_wait=wait)
+    here = Path(__file__).parent / "cocotb_notify"
+    srcs = [l for l in res.filelist.read_text().split() if not l.endswith("_lowered.sv")]
+    runner = get_runner("verilator")
+    log = tmp_path / "build.log"
+    runner.build(sources=srcs + [str(here / "notify_cocotb_tb.sv")],
+                 hdl_toplevel="notify_cocotb_tb", build_dir=str(tmp_path / "sim_build"),
+                 build_args=["-Wno-fatal", "-Wno-lint", "-Wno-style"],
+                 always=True, log_file=str(log))
+    monkeypatch.syspath_prepend(str(gen))     # the runner passes sys.path as PYTHONPATH
+    monkeypatch.syspath_prepend(str(here))
+    log = tmp_path / "run.log"
+    runner.test(hdl_toplevel="notify_cocotb_tb", test_module="notify_cocotb",
+                build_dir=str(tmp_path / "sim_build"), test_dir=str(tmp_path),
+                log_file=str(log), results_xml=str(tmp_path / "results.xml"))
+    got = [l for l in log.read_text().splitlines() if l.startswith("R ")]
+    assert got == ["R 1 3 5 7 9 bad 0"], log.read_text()[-3000:]

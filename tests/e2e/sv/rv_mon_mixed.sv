@@ -13,14 +13,14 @@ package rv_mon_mixed_pkg;
 
     typedef bit [7:0] byte_t;
 
-    class mon_c extends fw_rv_monitor #(byte_t);
-        `fw_component_utils(mon_c)
+    // The monitor's listener.
+    class mon_c extends fw_rv_mon_listener #(byte_t);
         int n_pre, n_post, bad;
-        virtual function void pre(byte_t d);
+        virtual function void put_pre(input byte_t d);
             if (d != byte_t'(n_pre + 1)) bad++;
             n_pre++;
         endfunction
-        virtual function void post(byte_t d);
+        virtual function void put_post(input byte_t d);
             if (d != byte_t'(n_post + 1)) bad++;
             n_post++;
         endfunction
@@ -31,18 +31,21 @@ package rv_mon_mixed_pkg;
         fw_clock_domain                   clk;
         fw_bundle #(fw_rv_if #(byte_t))   out;
         fw_rv_initiator #(byte_t)         xi;
-        mon_c                             m;
+        fw_rv_monitor #(byte_t) m;
+        mon_c ml;
         int                               n_done;
         virtual function void build();
             clk = fw_clock_domain::create("clk", this, fw_clock_kind::root(10ns));
             fw_clock_domain::set(this, clk);
             out = fw_bundle #(fw_rv_if #(byte_t))::create("out", this);
             xi  = fw_rv_initiator #(byte_t)::create("xi", this);
-            m   = mon_c::create("m", this);
+            m   = fw_rv_monitor #(byte_t)::create("m", this);
         endfunction
         virtual function void connect();
             xi.pins.connect_up(out);
             m.pins.connect(xi.pins);
+            ml = new;
+            m.add_listener(ml);
         endfunction
         virtual task run();
             for (int i = 1; i <= 20; i++) begin
@@ -104,7 +107,7 @@ module rv_mon_mixed;
             // 20 puts in 20 cycles plus the stalls, valid high throughout
             $display("R got %0d span %0d stall %0d drops %0d bad %0d", got,
                      last - first + 1, stall, drops, bad);
-            $display("R done %0d mon %0d %0d bad %0d", t.n_done, t.m.n_pre, t.m.n_post, t.m.bad);
+            $display("R done %0d mon %0d %0d bad %0d", t.n_done, t.ml.n_pre, t.ml.n_post, t.ml.bad);
             $display("R core fire %0d first %0d mism %0d", n_fire, n_first, mism);
             foreach (__fw_rt::diags[i]) $display("D %s %s", __fw_rt::diags[i].id, __fw_rt::diags[i].path);
             $finish;

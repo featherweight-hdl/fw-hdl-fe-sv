@@ -94,6 +94,9 @@ class FeRt:
         self.cfg_up: Dict[int, FwObject] = {}
         self.cfg_src: Dict[int, FwObject] = {}
         self.listens: List[Listen] = []       # add_listener, in call order
+        # fw_sync_notify subscribers left subscribed: (crossing, subscriber
+        # object), in call order, for the static check of their notify.
+        self.subs: List[tuple] = []
         self.overrides: List[Override] = []
         self.diags: List[Diag] = []
         # Diagnostics only lowering reports (zuspec-synth check_lowering):
@@ -349,7 +352,7 @@ class FeRt:
 
     # -- task-sync crossings (processes.md, "Task-sync crossings") -------
     def create_xing(self, cls, api: str, name, sv_parent, depth) -> Any:
-        """``fw_to_sync`` / ``fw_from_sync`` ``create``: recorded under its
+        """``fw_to_sync`` / ``fw_from_sync`` / ``fw_sync_notify`` ``create``: recorded under its
         owner. Its methods run only in processes, which elaboration doesn't
         run."""
         name_sym = name if isinstance(name, Sym) else None
@@ -478,6 +481,20 @@ class FeRt:
         if p.value is None:
             raise ElabError(f"{p.path}: get() before set()")
         return p.value
+
+    def subscribe(self, x_sv, s_sv, on: bool) -> None:
+        """``subscribe``/``unsubscribe`` on a notify crossing: recorded for
+        the static check of the subscriber's ``notify`` (N4); subscribers run
+        only in a simulation."""
+        x, s = self.fw(unwrap(x_sv)), unwrap(s_sv)
+        if x is None or s is None:
+            return None
+        k = next((i for i, (a, b) in enumerate(self.subs) if a is x and b is s), None)
+        if on and k is None:
+            self.subs.append((x, s))
+        elif not on and k is not None:
+            del self.subs[k]
+        return None
 
     def add_listener(self, s_sv, l_sv) -> None:
         """``add_listener(l)`` on a sink: recorded for the IR's
@@ -989,9 +1006,11 @@ class FeIntrinsics(Intrinsics):
                 return rt.connect(this, a[0], "connect", this_sym)
             if name == "tie":
                 return rt.tie(this, a[0], this_sym)
-        elif api in ("fw_to_sync", "fw_from_sync"):
+        elif api in ("fw_to_sync", "fw_from_sync", "fw_sync_notify"):
             if name == "create":
                 return rt.create_xing(owner, api, a[0], a[1], a[2] if len(a) > 2 else 1)
+            if name in ("subscribe", "unsubscribe"):
+                return rt.subscribe(this, a[0], name == "subscribe")
         elif api in _ENDPOINT or api in _CFG_EP:
             if name == "create":
                 return rt.create_endpoint(owner, api, a[0], a[1])

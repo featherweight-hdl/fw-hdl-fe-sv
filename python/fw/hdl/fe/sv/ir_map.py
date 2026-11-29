@@ -670,7 +670,8 @@ class IrMapper:
                     name: Optional[str] = None) -> ir.Field:
         """A task-to-sync crossing: a field of type ``DataTypeSyncXing``
         (lowered to ready/valid ports by zuspec-synth)."""
-        d = ir.SyncXingDir.TO_SYNC if x.dir == "to_sync" else ir.SyncXingDir.FROM_SYNC
+        d = {"to_sync": ir.SyncXingDir.TO_SYNC, "from_sync": ir.SyncXingDir.FROM_SYNC,
+             "sync_notify": ir.SyncXingDir.NOTIFY}[x.dir]
         return ir.Field(name=x.name if name is None else name,
                         datatype=ir.DataTypeSyncXing(direction=d, element_type=dtype,
                                                      depth=x.depth))

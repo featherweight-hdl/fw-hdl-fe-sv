@@ -244,8 +244,9 @@ class FwEndpoint(FwObject):
 @dc.dataclass(eq=False)
 class FwXing(FwObject):
     """A task-to-sync crossing (processes.md, "Task-sync crossings"): an
-    ``fw_to_sync #(T)`` (``dir`` "to_sync") or ``fw_from_sync #(T)``
-    ("from_sync"), owned by its parent component. ``dtype``/``ttype`` as for
+    ``fw_to_sync #(T)`` (``dir`` "to_sync"), ``fw_from_sync #(T)``
+    ("from_sync") or ``fw_sync_notify #(T)`` ("sync_notify", processes.md,
+    "Notify crossings"), owned by its parent component. ``dtype``/``ttype`` as for
     a signal."""
     kind: str = XING
     dir: str = "to_sync"

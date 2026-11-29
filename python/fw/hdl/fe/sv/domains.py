@@ -509,6 +509,41 @@ def lower_checks(rt, res=None) -> List[Diag]:
     return rt.lower_diags
 
 
+def notify_signal(rt) -> List[Diag]:
+    """``FW-E-TASK-SIGNAL`` for each subscriber's ``notify`` (processes.md,
+    N4) that reads or writes a signal, on the signal's component (as rt-sv,
+    whose report names the component of the signal touched). The paths
+    ``notify`` names (``m.seen``) are followed through the subscriber's
+    field values at the end of elaboration; one that doesn't reach a signal
+    is not checked."""
+    from zuspec.fe.sv.proc_mapper import _Scan, _find_sub
+    out: List[Diag] = []
+    seen = set()
+    for x, s in rt.subs:
+        cls = getattr(s, "cls", None)
+        sub = _find_sub(cls, "notify") if cls is not None else None
+        if sub is None:
+            continue
+        sc = _Scan(cls).sub(sub)
+        for paths, how in ((sc.sig_reads, "reads"), (sc.sig_writes, "writes")):
+            for p in paths:
+                v = s
+                for n in p:
+                    v = unwrap(v)
+                    if not hasattr(v, "get") or not v.has(n):
+                        v = None
+                        break
+                    v = v.get(n)
+                sig = rt.fw(unwrap(v)) if v is not None else None
+                if not isinstance(sig, FwSignal) or (sig.path, how) in seen:
+                    continue
+                seen.add((sig.path, how))
+                out.append(Diag("FW-E-TASK-SIGNAL", sig.scope.path,
+                                f"{cls.name}::notify, subscribed to {x.path}, {how} signal "
+                                f"'{sig.path}'; a notify subscriber touches no signal"))
+    return out
+
+
 def passes(rt) -> None:
     """The Zuspec passes over the design's concrete IR; their diagnostics
     become elaboration diagnostics. Task code's signal access
@@ -526,6 +561,7 @@ def passes(rt) -> None:
     from .ir_map import to_ir
     if rt.top is None:
         return
+    rt.diags.extend(notify_signal(rt))
     doms = bool(rt.dom.kinds) and not rt.force
     r = None
     try:

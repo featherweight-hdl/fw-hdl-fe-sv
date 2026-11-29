@@ -106,3 +106,16 @@ def test_depth2_mixed(tmp_path):
                pre=["dep_pkg.sv"])
     assert ref[1].endswith("bad 0") and len(ref[0].split()) == 2 + 8, ref
     assert got == ref
+
+
+@needs_verilator
+def test_notify_mixed(tmp_path):
+    # A notify crossing (sync-fn-crossing.md): the owner lowered to
+    # u_seen_valid / u_seen_data, its subscriber on std's fw_sync_notify_ep,
+    # gets each item at the edge the class model delivers it at.
+    res = _emit(tmp_path, "ntf", "ntf_emit", "ntf", pre=["ntf_pkg.sv"])
+    ref = _sim(tmp_path, res, SRC / "ntf_mixed.sv", "ntf_class", pre=["ntf_pkg.sv"])
+    got = _sim(tmp_path, res, SRC / "ntf_mixed.sv", "ntf_mixed", ["+lowered"],
+               pre=["ntf_pkg.sv"])
+    assert ref[0].startswith("R 1:51 ") and len(ref) == 1, ref
+    assert got == ref
