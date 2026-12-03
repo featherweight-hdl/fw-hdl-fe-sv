@@ -104,7 +104,8 @@ async def Elaborate(ctxt: TaskRunCtxt, input: TaskDataInput) -> TaskDataResult:
     os.makedirs(rundir, exist_ok=True)
     from .rt import ElabError
     try:
-        ctx, top = r.to_ir(parameterize=p.parameterize, require_param=p.require_param)
+        ctx, top = r.to_ir(parameterize=p.parameterize, require_param=p.require_param,
+                           lower_run=bool(getattr(p, "lower_run", False)))
     except ElabError as e:
         return TaskDataResult(status=1, changed=True, output=[],
                               markers=markers + _diag_markers(r.ir_diags) + [_error(str(e))])
@@ -253,10 +254,39 @@ async def EmitSV(ctxt: TaskRunCtxt, input: TaskDataInput) -> TaskDataResult:
     top = meta["top"]
     rtl, _, _ = _inputs(input, _RTL)
     rundir = input.rundir
+    run_optimize = bool(getattr(input.params, "run_optimize", True))
+    # the optimizer's per-pass log (one JSON line per pass application)
+    pass_log = os.path.join(rundir, "opt-passes.jsonl") if run_optimize else None
+    if pass_log and os.path.exists(pass_log):
+        os.remove(pass_log)
     try:
         res = emit_sv(ctx, top, rundir, extern_files=rtl,
                       top_module=input.params.top_module or None,
-                      width_params=bool(getattr(input.params, "width_params", False)))
+                      width_params=bool(getattr(input.params, "width_params", False)),
+                      run_optimize=run_optimize, run_pass_log=pass_log,
+                      run_engine=str(getattr(input.params, "run_engine", "")
+                                     or "as-written"),
+                      block_engines=dict(
+                          kv.strip().split("=", 1) for kv in str(getattr(
+                              input.params, "block_engines", "") or "").split(";")
+                          if kv.strip()),
+                      run_timing_model=str(getattr(input.params, "timing_model", "")
+                                           or "") or None,
+                      run_timing_period_ns=float(getattr(
+                          input.params, "timing_period_ns", 0) or 0) or None,
+                      run_optimize_budget_s=float(getattr(
+                          input.params, "run_optimize_budget_s", 180) or 0) or None,
+                      run_retime_iv=bool(getattr(input.params, "run_retime_iv", True)),
+                      run_retime=bool(getattr(input.params, "run_retime", False)),
+                      run_goal_period_ns=float(getattr(
+                          input.params, "run_goal_period_ns", 0) or 0) or None,
+                      run_goal_rate=float(getattr(input.params, "run_goal_rate", 0) or 0) or None,
+                      run_loop_attrs=str(getattr(input.params, "run_loop_attrs", "")
+                                         or "") or None,
+                      run_q3_fix_off=[f.strip() for f in str(getattr(
+                          input.params, "run_q3_fix_off", "") or "").split(",") if f.strip()],
+                      run_q3_fix_on=[f.strip() for f in str(getattr(
+                          input.params, "run_q3_fix_on", "") or "").split(",") if f.strip()])
     except Exception as e:   # a pass or the back end rejected the IR
         return TaskDataResult(status=1, changed=True, output=[],
                               markers=[_error(f"{type(e).__name__}: {e}")])

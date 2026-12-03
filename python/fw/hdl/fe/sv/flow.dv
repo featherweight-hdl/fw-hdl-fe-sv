@@ -55,6 +55,17 @@ package:
           "Resolution"). Off, every port must be bound, as in simulation.
         type: bool
         value: false
+      lower_run:
+        doc: |
+          Lower each component's ``run()`` to RTL as written (fw-hdl
+          run-lowering-plan.md): code within the lowered subset goes into
+          the component's module; std ``fw_get_if``/``fw_put_if`` ports it
+          calls through, unbound at a ``lower`` top, become ready/valid
+          pins (``<port>_valid``, ``_ready``, ``_data``); a component param
+          it reads folds to its elaborated value (one module per value).
+          Off, a ``run()`` that does more than hand off is FW-E-EMIT-RUN.
+        type: bool
+        value: false
     shell: pytask
     run: fw.hdl.fe.sv.dfm.Elaborate
 
@@ -165,5 +176,57 @@ package:
         doc: Lower packed type parameters to int width parameters (``parameter int T_W``) for tools without ``parameter type`` (yosys read -formal, Verilog-2005)
         type: bool
         value: false
+      run_optimize:
+        doc: Run zuspec-synth's netlist optimizer (proc.lower.optimize) on each run() lowered with Elaborate's lower_run (on by default, stopped by run_optimize_budget_s; off leaves it all to yosys)
+        type: bool
+        value: true
+      run_optimize_budget_s:
+        doc: Stop run_optimize's optimizer after this many seconds, keeping the correct netlist so far (0 = no limit)
+        type: int
+        value: 180
+      run_q3_fix_off:
+        doc: Comma-separated zuspec-synth run() lowering point fixes to turn off (proc.from_core.Q3_FIXES - 1a,1b,2,3a,3b,3c; fw-des ppa-plan Q3); by default only 2 and 3b are on (Q3_FIXES_DEFAULT)
+        type: str
+        value: ""
+      run_q3_fix_on:
+        doc: Comma-separated retired point fixes to turn back on (1a,1b,3a,3c; off by default since fw-des plan G1, done by general passes); run_q3_fix_off wins
+        type: str
+        value: ""
+      run_retime_iv:
+        doc: Run zuspec-synth's retime_iv stage on each lowered run() (proc.retime_iv; a loop index's step ahead of a wait that does not read it, the general form of point fixes 1a and 3a); on by default
+        type: bool
+        value: true
+      run_retime:
+        doc: Run zuspec-synth's retime stage on each lowered run() after the optimizer (proc.retime, Leiserson-Saxe) -- a pipelined loop's stage data registers moved to the minimum period under the ecp5-s6 delay model, then to the fewest register bits at that period; off by default
+        type: bool
+        value: false
+      run_goal_period_ns:
+        doc: A goal clock period in ns for each lowered run() (0 none); with run_goal_rate, and no run_loop_attrs, the lowering lowers and estimates its shapes (as written; the last loop pipelined at a few period cuts) and keeps the least-area one that meets the goal (zuspec-synth RunLowerOptions.goal); the shapes weighed go to <top>.shapes.txt
+        type: str
+        value: "0"
+      run_goal_rate:
+        doc: A goal rate in items per cycle for each lowered run() (0 none); see run_goal_period_ns
+        type: str
+        value: "0"
+      run_loop_attrs:
+        doc: 'Directives on the source loops of each lowered run(), as if written on the loop (as (* fw_ii = 1 *)), so the source stays unchanged: "<path>:<k>[=<v>],...;..." with <path> the index of the loop among the loops at each nesting level ("0" the first top-level loop, "0.0" the first loop in it); e.g. "0:fw_ii=1;0.0:fw_unroll,fw_stage=1" (zuspec-synth RunLowerOptions.loop_attrs)'
+        type: str
+        value: ""
+      run_engine:
+        doc: The engine that schedules each run() lowered with Elaborate's lower_run, by name (zuspec.synth.proc.sched catalog(); name or name:k=v,...); local engines only (as-written, random, delay)
+        type: str
+        value: as-written
+      block_engines:
+        doc: Components built by a block engine instead of emitted, as 'component=engine' separated by ';' (e.g. 'des_q1_round=xls'); the emitted module becomes a wrapper around the built one
+        type: str
+        value: ""
+      timing_model:
+        doc: A zuspec-synth delay model (proc.delay DelayModel.load - ecp5-s6, ecp5-s8, aig, unit or a path); when set, each run() lowered is analyzed and the report is written next to the SV as <top>.timing.txt and <top>.timing.json; empty = no report
+        type: str
+        value: ""
+      timing_period_ns:
+        doc: The clock period in ns, for the timing report's slack (0 = no slack)
+        type: str
+        value: "0"
     shell: pytask
     run: fw.hdl.fe.sv.dfm.EmitSV

@@ -32,7 +32,20 @@ def emit_sv(ctxt: ir.Context, top: str, out_dir, *, extern_files: Sequence[str] 
             top_module: Optional[str] = None, filelist: str = "files.f",
             width_params: bool = False,
             rename: Optional[Dict[str, str]] = None,
-            types_package: Optional[str] = None) -> EmitResult:
+            types_package: Optional[str] = None,
+            run_optimize: bool = True,
+            run_optimize_budget_s: Optional[float] = 180.0,
+            run_q3_fix_off: Sequence[str] = (), run_q3_fix_on: Sequence[str] = (),
+            run_retime_iv: bool = True,
+            run_loop_attrs: Optional[str] = None,
+            run_pass_log: Optional[str] = None,
+            run_engine: str = "as-written",
+            block_engines: Optional[Dict[str, str]] = None,
+            run_timing_model: Optional[str] = None,
+            run_timing_period_ns: Optional[float] = None,
+            run_retime: bool = False,
+            run_goal_period_ns: Optional[float] = None,
+            run_goal_rate: Optional[float] = None) -> EmitResult:
     """Flatten ``ctxt`` in place and write one ``.sv`` per generated module
     into ``out_dir``, plus ``<top>_types_pkg.sv`` when ports use packed
     structs or enums the RTL does not declare, plus a filelist.
@@ -48,13 +61,78 @@ def emit_sv(ctxt: ir.Context, top: str, out_dir, *, extern_files: Sequence[str] 
     error) when both are parameterized and specialized alike, as in a
     mixed bench that runs a class beside its own lowered module; such a
     bench renames the module (reproducer in fw-hdl's
-    docs/design/probes/xing-lowering)."""
+    docs/design/probes/xing-lowering). ``run_optimize`` runs zuspec-synth's
+    netlist optimizer (``proc.lower.optimize``) on each lowered ``run()``
+    (``to_ir(lower_run=True)``); on by default, with a 180 s budget.
+    ``run_optimize_budget_s`` stops that optimizer after so many seconds,
+    keeping the (correct, less optimized) netlist so far; None = no limit.
+    ``run_q3_fix_off`` turns off point fixes of that lowering
+    (``zuspec.synth.proc.from_core.Q3_FIXES``), to measure what a general
+    pass must recover; ``run_q3_fix_on`` turns on retired ones (on by
+    default: ``Q3_FIXES_DEFAULT``, fixes 2 and 3b); off wins. ``run_retime_iv``
+    runs the lowering's retime_iv stage (``zuspec.synth.proc.retime_iv``; on
+    by default). ``run_loop_attrs`` sets directives on the source loops of
+    run() (``RunLowerOptions.loop_attrs``: "0:fw_ii=1;0.0:fw_unroll"). ``run_pass_log`` names a file the optimizer appends
+    one JSON line per pass application to (name, time, sizes before and
+    after; ``zuspec.synth.proc.equiv.run_checked``). ``run_engine`` names
+    the engine that schedules each ``run()`` (``zuspec.synth.proc.sched``
+    ``catalog()``; ``name`` or ``name:k=v,...``, e.g. ``random:seed=1``);
+    only local engines for now: a block engine (``xls``) is refused.
+    ``block_engines`` maps a component type name to a block engine
+    (``{"des_q1_round": "xls"}``): that engine builds the component's
+    module (``<module>_xls``, in ``<out_dir>/<module>_xls/``) and the
+    emitted ``<module>`` becomes a wrapper with the same ports that
+    instantiates it (:func:`_splice_blocks`).
+    ``run_timing_model`` names a delay model (``zuspec.synth.proc.delay``
+    ``DelayModel.load``: ``ecp5-s6``, ``ecp5-s8``, ``aig``, ``unit`` or a
+    path): each lowered ``run()`` is analyzed (``proc.timing.analyze``) and
+    the reports are written to ``<out_dir>/<top>.timing.txt`` (readable,
+    with critical paths in source terms) and ``<top>.timing.json``;
+    ``run_timing_period_ns`` sets the slack. ``run_retime`` moves the stage
+    registers of a pipelined loop to the minimum period (ECP5 -s6 delays),
+    then to the fewest register bits there (zuspec-synth ``proc.retime``).
+    ``run_goal_period_ns`` / ``run_goal_rate`` (items per cycle) set a goal:
+    with no ``run_loop_attrs`` the lowering picks the least-area shape that
+    meets it (``RunLowerOptions.goal``); the shapes it weighed are written
+    to ``<out_dir>/<top>.shapes.txt``."""
     return _emit(ctxt, top, out_dir, extern_files, top_module, filelist, width_params,
-                 rename, types_package)[0]
+                 rename, types_package, run_optimize=run_optimize,
+                 run_optimize_budget_s=run_optimize_budget_s,
+                 run_q3_fix_off=run_q3_fix_off, run_q3_fix_on=run_q3_fix_on,
+                 run_retime_iv=run_retime_iv, run_loop_attrs=run_loop_attrs,
+                 run_pass_log=run_pass_log,
+                 run_engine=run_engine, block_engines=block_engines,
+                 run_timing_model=run_timing_model, run_retime=run_retime,
+                 run_timing_period_ns=run_timing_period_ns,
+                 run_goal_period_ns=run_goal_period_ns, run_goal_rate=run_goal_rate)[0]
+
+
+def _write_timing(out: Path, top: str, reports) -> None:
+    """``<top>.timing.txt`` and ``<top>.timing.json`` in ``out``: the timing
+    report of each lowered block (``RunLowerOptions.timing_reports``)."""
+    import json
+    txt: List[str] = []
+    for name, rep in reports:
+        txt += [f"#### {name}"] + rep.detail() + [""]
+    if not reports:
+        txt.append("timing: no lowered run() blocks")
+    (out / f"{top}.timing.txt").write_text("\n".join(txt) + "\n")
+    (out / f"{top}.timing.json").write_text(json.dumps(
+        {name: rep.to_json() for name, rep in reports}, indent=1) + "\n")
 
 
 def _emit(ctxt, top, out_dir, extern_files, top_module, filelist, width_params, rename,
-          types_package, extra=None):
+          types_package, extra=None, run_optimize: bool = True,
+          run_optimize_budget_s: Optional[float] = 180.0,
+          run_q3_fix_off: Sequence[str] = (), run_q3_fix_on: Sequence[str] = (),
+          run_retime_iv: bool = True, run_pass_log: Optional[str] = None,
+          run_loop_attrs: Optional[str] = None,
+          run_engine: str = "as-written", block_engines: Optional[Dict[str, str]] = None,
+          run_timing_model: Optional[str] = None,
+          run_timing_period_ns: Optional[float] = None,
+          run_retime: bool = False,
+          run_goal_period_ns: Optional[float] = None,
+          run_goal_rate: Optional[float] = None):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     for old, new in (rename or {}).items():
@@ -63,17 +141,119 @@ def _emit(ctxt, top, out_dir, extern_files, top_module, filelist, width_params, 
         _rename(ctxt, top, top_module)
         top = top_module
     wp = lower_type_params_to_widths(ctxt) if width_params else None
-    lower_sync_xings(ctxt)
+    from zuspec.synth.passes.run_lower import RunLowerOptions
+    from zuspec.synth.proc import sched
+    from zuspec.synth.proc.from_core import Q3_FIXES, Q3_FIXES_DEFAULT
+    for pname, fixes in (("run_q3_fix_off", run_q3_fix_off), ("run_q3_fix_on", run_q3_fix_on)):
+        bad = set(fixes) - Q3_FIXES
+        if bad:
+            raise ValueError(f"{pname}: unknown fixes {sorted(bad)} "
+                             f"(known: {', '.join(sorted(Q3_FIXES))})")
+    eng = sched.resolve(run_engine)   # unknown names fail here, listing the catalog
+    if eng.kind != sched.LOCAL:
+        raise ValueError(f"run_engine: {eng.name!r} is a {eng.kind} engine; "
+                         f"EmitSV runs only local engines "
+                         f"({', '.join(n for n, k in sched.catalog().items() if k == sched.LOCAL)})")
+    # block engines build from the component as elaborated, before flattening
+    blocks = _build_blocks(ctxt, block_engines or {}, out)
+    period = None
+    if run_timing_model and run_timing_period_ns:
+        from zuspec.synth.proc.delay import DelayModel
+        units = DelayModel.load(run_timing_model).units
+        period = run_timing_period_ns * (1000.0 if units == "ps" else 1.0)
+    ropts = RunLowerOptions(engine=run_engine, optimize=run_optimize,
+                            optimize_budget_s=run_optimize_budget_s,
+                            q3_fix=(Q3_FIXES_DEFAULT | set(run_q3_fix_on))
+                                   - set(run_q3_fix_off),
+                            retime_iv=run_retime_iv,
+                            loop_attrs=run_loop_attrs,
+                            pass_log=run_pass_log,
+                            timing_model=run_timing_model or None,
+                            timing_period=period,
+                            retime=run_retime)
+    if run_goal_period_ns or run_goal_rate:
+        from zuspec.synth.proc.shape_search import Goal
+        ropts.goal = Goal(period_ns=run_goal_period_ns or None, rate=run_goal_rate or None)
+    lower_sync_xings(ctxt, ropts)
+    if ropts.goal_result is not None:
+        r = ropts.goal_result
+        g = r.goal
+        (out / f"{sv_module_name(top)}.shapes.txt").write_text(
+            f"goal: period {g.period_ns} ns, rate {g.rate}\n"
+            f"picked: {r.pick.shape.name if r.pick else 'none meets the goal'}\n"
+            f"(> picked, * on the area/period/rate curve)\n{r.table()}\n")
+    if run_timing_model:
+        _write_timing(out, sv_module_name(top), ropts.timing_reports)
     flatten_structure(ctxt, top=top)
     # The packed structs and enums the ports use: one package, named after
     # the top (§6.5).
     pkg = types_package or f"{sv_module_name(top)}_types_pkg"
     gen = SVGenerator(out, types_package=pkg)
     files = [Path(f) for f in gen.generate(ctxt)]
+    files = _splice_blocks(files, blocks)
     if extra is not None:
         files += extra(gen)
     fl = write_filelist(out / filelist, files, [str(Path(f).resolve()) for f in extern_files], ctxt)
     return EmitResult(files, fl, top, wp), gen
+
+
+#: Per-engine build options so the built module's ports match the generated
+#: module's by name (the wrapper connects them with ``.*``): fe-sv names a
+#: ready/valid port's signals ``<p>_data``, ``<p>_valid``, ``<p>_ready``.
+_BLOCK_ENGINE_OPTS = {"xls": dict(data_suffix="_data", valid_suffix="_valid",
+                                  ready_suffix="_ready")}
+
+
+def _build_blocks(ctxt: ir.Context, block_engines: Dict[str, str], out: Path) -> Dict[str, Path]:
+    """Build each component named in ``block_engines`` with its block
+    engine; returns ``{module name: the built module's .sv}`` (module
+    ``<module>_xls`` for engine ``xls``)."""
+    from zuspec.ir.core.anchor import AnchorTable
+    from zuspec.ir.core.engine import Constraints
+    from zuspec.synth.proc import sched
+    built: Dict[str, Path] = {}
+    for name, spec in block_engines.items():
+        eng = sched.resolve(spec)
+        if eng.kind != sched.BLOCK:
+            raise ValueError(f"block_engines: {name}: {eng.name!r} is not a block engine")
+        types_ = list(ctxt.type_m.values())
+        comp = next((t for t in types_ if isinstance(t, ir.DataTypeComponent)
+                     and t.name == name), None)
+        if comp is None:
+            raise ValueError(f"block_engines: no component named {name!r}")
+        mod = sv_module_name(name)
+        e = eng.engine()
+        roots = [comp] + [t for t in types_ if t is not comp]
+        v = e.accepts(roots, name)
+        if not v.ok:
+            raise ValueError(f"block_engines: {eng.name} rejects {name}: {v.reasons}")
+        r = e.build(roots, name, AnchorTable(),
+                    Constraints(module_name=f"{mod}_{eng.name}",
+                                extra={**_BLOCK_ENGINE_OPTS.get(eng.name, {}), **eng.opts}),
+                    str(out / f"{mod}_{eng.name}"))
+        built[mod] = Path(r.rtl[0])
+    return built
+
+
+def _splice_blocks(files: List[Path], built: Dict[str, Path]) -> List[Path]:
+    """Replace each built block's generated module by a wrapper: the same
+    header (ports), and one instance of the built module, ports by name
+    (``.*``); a reset the generated module lacks is tied inactive. The built
+    module goes in the file list just before its wrapper."""
+    import re
+    out = list(files)
+    for mod, rtl in built.items():
+        f = next((f for f in out if re.search(rf"^module\s+{mod}\b", f.read_text(), re.M)), None)
+        if f is None:
+            raise ValueError(f"block_engines: no generated module {mod!r}")
+        text = f.read_text()
+        m = re.search(rf"^module\s+{mod}\b.*?\);", text, re.M | re.S)
+        inner = re.search(r"^module\s+(\w+)", rtl.read_text(), re.M).group(1)
+        ties = "" if re.search(r"\brst\b", m.group(0)) else ", .rst(1'b0)"
+        f.write_text(f"// {mod}: built by a block engine ({rtl.name}); ports by name\n"
+                     f"{m.group(0)}\n  {inner} u_{inner} (.*{ties});\nendmodule\n")
+        out.insert(out.index(f), rtl)
+    return out
 
 
 def emit_xtor(ctxt: ir.Context, top: str, xtor: str, out_dir, *,

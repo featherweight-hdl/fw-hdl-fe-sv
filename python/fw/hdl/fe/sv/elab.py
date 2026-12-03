@@ -84,7 +84,8 @@ class ElabResult:
     def top(self) -> Optional[FwComponent]:
         return self.rt.top if self.rt else None
 
-    def to_ir(self, parameterize: bool = True, require_param: bool = False):
+    def to_ir(self, parameterize: bool = True, require_param: bool = False,
+              lower_run: bool = False):
         """Structural Zuspec IR: ``(Context, top type name)``.
 
         With ``parameterize`` (the default) each class is one IR type with
@@ -99,7 +100,13 @@ class ElabResult:
         ``FW-E-DOM-NONE``; a port left unbound is ``FW-E-SOCK-UNBOUND``
         unless it is a hand-off target's (protocols.md, "Resolution"). Only
         an elaboration with ``lower=True`` leaves such a port to this check:
-        otherwise elaboration has already reported it."""
+        otherwise elaboration has already reported it.
+
+        ``lower_run``: lower each ``run()`` to RTL (fw-hdl
+        run-lowering-plan.md): one within the lowered subset is marked for
+        :func:`~fw.hdl.fe.sv.emit.emit_sv`, the rest is ``FW-E-EMIT-RUN``
+        naming the construct. Without it, a ``run()`` that does more than
+        hand off is ``FW-E-EMIT-RUN``."""
         from .domains import lower_checks
         from .ir_map import to_ir
         if not self.ok:
@@ -107,7 +114,7 @@ class ElabResult:
         low = self.rt.lower_diags
         if low is None:
             low = lower_checks(self.rt)
-        ctxt, top, diags = to_ir(self.rt, parameterize, require_param)
+        ctxt, top, diags = to_ir(self.rt, parameterize, require_param, lower_run)
         self.ir_diags = list(low) + diags
         errs = [d for d in self.ir_diags if d.severity == "error"]
         if errs:

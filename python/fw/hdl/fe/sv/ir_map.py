@@ -413,6 +413,69 @@ class _Scope:
         return _check(e, self.c.tr, genvars, what, self.c.path)
 
 
+def _params_path(e) -> Optional[List[str]]:
+    """The field path of ``params.a.b`` (an attribute chain on the
+    component's ``params``), else None."""
+    path: List[str] = []
+    while isinstance(e, ir.ExprAttribute):
+        path.insert(0, e.attr)
+        e = e.value
+    if path and isinstance(e, ir.ExprRefLocal) and e.name == "params":
+        return path
+    return None
+
+
+def _walk_params(x, fn):
+    """``x`` with each ``params`` attribute chain replaced by ``fn(path)``
+    (None keeps it); in place below lists and dataclasses."""
+    import dataclasses as dc
+    if isinstance(x, list):
+        return [_walk_params(v, fn) for v in x]
+    if isinstance(x, ir.ExprAttribute):
+        p = _params_path(x)
+        if p is not None:
+            r = fn(p)
+            return x if r is None else r
+    if isinstance(x, ir.Base) and dc.is_dataclass(x) and not isinstance(x, ir.DataType):
+        for f in dc.fields(x):
+            v = getattr(x, f.name)
+            if isinstance(v, (list, ir.Base)):
+                setattr(x, f.name, _walk_params(v, fn))
+    return x
+
+
+def _lowered_param_reads(t) -> List[str]:
+    """The ``params`` fields that a lowered task block of ``t`` reads."""
+    out: List[str] = []
+
+    def see(p):
+        if ".".join(p) not in out:
+            out.append(".".join(p))
+        return None
+    for b in t.proc_blocks or []:
+        if b.kind == ir.ProcKind.TASK and b.lower:
+            _walk_params(b.body, see)
+    return out
+
+
+def _fold_params(c, t) -> None:
+    """In a lowered task block of ``t`` (``c`` mapped concretely), each read
+    of an integral ``params`` field is its value, a constant: the lowering
+    may shape the netlist by it (run-lowering-plan.md P5; the value is the
+    elaborated one, after ``fw_param_override``)."""
+    types = {tuple(path): ty for _flat, path, ty in getattr(c, "mparams", None) or []}
+
+    def const(p):
+        ft = types.get(tuple(p))
+        if ft is None or c.params is None:
+            return None
+        it = _int_type(ft)
+        return ir.ExprConstant(value=int(_get(c.params, p)), width=it.bits, signed=it.signed)
+    for b in t.proc_blocks or []:
+        if b.kind == ir.ProcKind.TASK and b.lower:
+            b.body = _walk_params(b.body, const)
+
+
 def _get(v, path):
     for p in path:
         v = v[p]
@@ -520,6 +583,7 @@ class IrMapper:
         self.rt = rt
         self.parameterize = parameterize
         self.require_param = require_param
+        self.lower_run = False              # lower run() (to_ir's lower_run)
         self.ctxt = ir.Context()
         self.diags: List[Diag] = []
         self._sig: Dict[str, str] = {}        # structural key -> type name
@@ -874,6 +938,7 @@ class IrMapper:
             from .rt import ElabError
             raise ElabError(str(e))
         self._procs(c, t)
+        _fold_params(c, t)
         return t
 
     def _procs(self, c: FwComponent, t: ir.DataTypeComponent) -> None:
@@ -902,7 +967,8 @@ class IrMapper:
             names[n] = len(t.fields) + len(state)
             state.append(ir.Field(name=n, datatype=self._type(mt)))
         rep = ErrorReporter()
-        pm = ProcMapper(reporter=rep, fields=names, emit=True, type_fn=self._type)
+        pm = ProcMapper(reporter=rep, fields=names, emit=True, type_fn=self._type,
+                        lower_run=self.lower_run)
         blocks = pm.map(c.cls)
         t.api_impls = pm.api_impls
         for e in rep.errors:
@@ -948,6 +1014,8 @@ class IrMapper:
             if b.reset_body or any(True for _ in _in_resets(b.body)):
                 b.reset = ir.DomainRef(kind="fw_reset_kind", target=[])
         t.proc_blocks = blocks
+        t.proc_funcs = pm.funcs
+        t.proc_consts = pm.consts
 
     def _arrays_of(self, o) -> set:
         """The array fields (by name) of a component's IR type."""
@@ -994,7 +1062,15 @@ class IrMapper:
         _check_names(t)
         self._domains(c, t, general=True)
         self._protocols(c, t, general=True)
+        n0 = len(self.diags)
         self._procs(c, t)
+        read = _lowered_param_reads(t)
+        if read:
+            # One module per value: the lowered run()'s shape may depend on
+            # it (_concrete folds the reads).
+            del self.diags[n0:]
+            raise NotParam(f"its lowered run() reads params.{read[0]}, which folds to a "
+                           f"constant (one module per value)")
         return t
 
     def _explore(self, c: FwComponent) -> _Block:
@@ -2232,10 +2308,13 @@ def _dmap(m) -> dict:
     return {k: _dkey(v) for k, v in m.items()}
 
 
-def to_ir(rt, parameterize: bool = True, require_param: bool = False) \
-        -> Tuple[ir.Context, str, List[Diag]]:
+def to_ir(rt, parameterize: bool = True, require_param: bool = False,
+          lower_run: bool = False) -> Tuple[ir.Context, str, List[Diag]]:
     """The design ``rt`` elaborated, as structural Zuspec IR: the context,
-    the top's type name, and the mapping's diagnostics (§6.6)."""
+    the top's type name, and the mapping's diagnostics (§6.6). With
+    ``lower_run``, each ``run()`` within the lowered subset is marked for
+    lowering (``ProcBlock.lower``; fw-hdl run-lowering-plan.md)."""
     m = IrMapper(rt, parameterize, require_param)
+    m.lower_run = lower_run
     ctxt, top = m.run()
     return ctxt, top, m.diags
