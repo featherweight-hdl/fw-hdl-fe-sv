@@ -107,6 +107,17 @@ def _int_type(t) -> ir.DataTypeInt:
                           four_state=bool(getattr(t, "isFourState", True)))
 
 
+def _unpacked_array(t):
+    """``t`` canonical if a fixed-size unpacked array of an integral (or
+    packed struct) element, else None."""
+    c = ty.canon(t)
+    if c is None or not getattr(c, "isUnpackedArray", False) or not hasattr(c, "range"):
+        return None
+    if not getattr(getattr(c, "elementType", None), "isIntegral", False):
+        return None
+    return c
+
+
 def _is_named_value_type(t) -> bool:
     """A packed struct or an enum: an IR type of its own (§6.3)."""
     c = ty.canon(t)
@@ -182,6 +193,8 @@ def _assigned(body: list, out: set) -> None:
         elif isinstance(s, ir.StmtIf):
             _assigned(s.body, out)
             _assigned(s.orelse, out)
+        elif isinstance(s, (ir.StmtFor, ir.StmtWhile, ir.StmtRepeat, ir.StmtForeach)):
+            _assigned(s.body, out)
 
 
 def _port(s: FwSignal, dtype: ir.DataType, name: Optional[str] = None) -> ir.Field:
@@ -462,8 +475,13 @@ def _fold_params(c, t) -> None:
     """In a lowered task block of ``t`` (``c`` mapped concretely), each read
     of an integral ``params`` field is its value, a constant: the lowering
     may shape the netlist by it (run-lowering-plan.md P5; the value is the
-    elaborated one, after ``fw_param_override``)."""
+    elaborated one, after ``fw_param_override``). So in a step or comb
+    block, which a back end lowering to RTL emits too. An indexed read of a
+    packed-array field (``params.conf[i]``) reads a table of its elements
+    (``ProcConst`` ``params__conf``), so ``[i]`` still selects an element."""
+    import dataclasses as dc
     types = {tuple(path): ty for _flat, path, ty in getattr(c, "mparams", None) or []}
+    tables = {}
 
     def const(p):
         ft = types.get(tuple(p))
@@ -471,9 +489,50 @@ def _fold_params(c, t) -> None:
             return None
         it = _int_type(ft)
         return ir.ExprConstant(value=int(_get(c.params, p)), width=it.bits, signed=it.signed)
+
+    def table(p):
+        ft = ty.canon(types.get(tuple(p)))
+        if ft is None or c.params is None or not getattr(ft, "isPackedArray", False):
+            return None
+        name = "__".join(["params"] + list(p))
+        if name not in tables:
+            et = ft.elementType
+            w = int(et.bitWidth)
+            lo, hi = sorted((int(ft.range.left), int(ft.range.right)))
+            v = int(_get(c.params, p))
+            el = {i: (v >> ((i - lo) * w)) & ((1 << w) - 1) for i in range(lo, hi + 1)}
+            step = -1 if ft.range.left > ft.range.right else 1
+            tables[name] = ir.ProcConst(
+                name=name, datatype=_int_type(et), left=int(ft.range.left),
+                right=int(ft.range.right),
+                values=[el[i] for i in range(int(ft.range.left), int(ft.range.right) + step, step)])
+        return ir.ExprRefParam(name=name)
+
+    def subs(x):
+        if isinstance(x, list):
+            return [subs(v) for v in x]
+        if isinstance(x, ir.ExprSubscript) and isinstance(x.value, ir.ExprAttribute):
+            p = _params_path(x.value)
+            r = table(p) if p is not None else None
+            if r is not None:
+                x.value = r
+        if isinstance(x, ir.Base) and dc.is_dataclass(x) and not isinstance(x, ir.DataType):
+            for f in dc.fields(x):
+                v = getattr(x, f.name)
+                if isinstance(v, (list, ir.Base)):
+                    setattr(x, f.name, subs(v))
+        return x
     for b in t.proc_blocks or []:
-        if b.kind == ir.ProcKind.TASK and b.lower:
-            b.body = _walk_params(b.body, const)
+        if b.kind == ir.ProcKind.TASK and not b.lower:
+            continue
+        for a in ("reset_body", "body"):
+            if getattr(b, a, None):
+                v = getattr(b, a)
+                if b.kind != ir.ProcKind.TASK:      # the run() lowering folds constants
+                    v = subs(v)
+                setattr(b, a, _walk_params(v, const))
+    if tables:
+        t.proc_consts = list(t.proc_consts or []) + list(tables.values())
 
 
 def _get(v, path):
@@ -605,9 +664,14 @@ class IrMapper:
     def _type(self, t) -> ir.DataType:
         """A concrete type (a slang type): a packed struct or enum as a
         ``DataTypeRef`` to its IR type (:meth:`_value_type`), any other
-        integral type as a ``DataTypeInt``."""
+        integral type as a ``DataTypeInt``; a fixed-size unpacked array of
+        one of these (``T x[n]``) as a ``DataTypeArray``."""
         if t is not None and _is_named_value_type(t):
             return ir.DataTypeRef(ref_name=self._value_type(t))
+        a = _unpacked_array(t)
+        if a is not None:
+            return ir.DataTypeArray(element_type=self._type(a.elementType),
+                                    size=int(a.range.width))
         return _int_type(t)
 
     def _value_type(self, t) -> str:
@@ -962,7 +1026,11 @@ class IrMapper:
                 continue
             m = c.cls.find(n)
             mt = getattr(m, "type", None)
-            if mt is None or not getattr(mt, "isIntegral", False):
+            if mt is None:
+                continue
+            # An integral member, or a fixed-size unpacked array of one (an
+            # array net, ``T name [n]``).
+            if not getattr(mt, "isIntegral", False) and _unpacked_array(mt) is None:
                 continue
             names[n] = len(t.fields) + len(state)
             state.append(ir.Field(name=n, datatype=self._type(mt)))
@@ -1071,6 +1139,31 @@ class IrMapper:
             del self.diags[n0:]
             raise NotParam(f"its lowered run() reads params.{read[0]}, which folds to a "
                            f"constant (one module per value)")
+        # A step or comb block reads params.a.b as the module parameter
+        # it is emitted as (c.mparams: flat name by field path).
+        # A packed array of wider elements is a flat vector parameter, so an
+        # index would select a bit: _concrete reads it as a table instead.
+        flat = {tuple(path): (name, ty.canon(pt)) for name, path, pt in c.mparams}
+
+        def ref(p):
+            name, pt = flat.get(tuple(p), (None, None))
+            if name is None:
+                raise NotParam(f"a step or comb block reads params.{'.'.join(p)}, "
+                               f"which is not a module parameter")
+            if getattr(pt, "isPackedArray", False) and int(pt.elementType.bitWidth) > 1:
+                raise NotParam(f"a step or comb block reads params.{'.'.join(p)}, "
+                               f"a packed array of {int(pt.elementType.bitWidth)}-bit elements")
+            return ir.ExprRefParam(name=name)
+        for b in t.proc_blocks or []:
+            if b.kind == ir.ProcKind.TASK:
+                continue
+            for a in ("reset_body", "body"):
+                if getattr(b, a, None):
+                    try:
+                        setattr(b, a, _walk_params(getattr(b, a), ref))
+                    except NotParam:
+                        del self.diags[n0:]
+                        raise
         return t
 
     def _explore(self, c: FwComponent) -> _Block:

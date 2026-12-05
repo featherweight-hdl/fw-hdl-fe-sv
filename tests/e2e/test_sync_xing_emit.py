@@ -102,7 +102,8 @@ def test_ports_and_slice(tmp_path):
     comb = text[text.index("// step_xing"):]
     comb = comb[:comb.index("\n  end\n")]
     assert "n__xs = n;" in comb and "n__xs = n__xs + 2'd1;" in comb, comb
-    assert "if (rst) begin" in comb and "n__xs = 0;" in comb, comb
+    # The reset's write to n__xs is read by nothing after it: dropped
+    assert "if (rst) begin" in comb and "n__xs = 0;" not in comb, comb
     assert "if ((n__xs == 2'd3) && rsps_wait) begin" in comb, comb
     assert "rsps_valid = 1;" in comb and "rsps_data = last;" in comb, comb
     assert "reqs_ready = 1;" in comb, comb

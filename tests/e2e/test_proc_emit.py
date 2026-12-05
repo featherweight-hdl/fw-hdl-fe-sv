@@ -249,3 +249,94 @@ rv_formal.sv
     r = subprocess.run(["sby", "-f", "rv.sby"], capture_output=True, text=True, cwd=f)
     assert r.returncode == 0, r.stdout[-3000:]
     assert "[rv_bmc] DONE (PASS" in r.stdout and "[rv_cover] DONE (PASS" in r.stdout, r.stdout
+
+
+ARRAYS_SRC = """\
+`timescale 1ns/1ps
+`include "fw_hdl_macros.svh"
+
+package scenario;
+    import fw_hdl_pkg::*;
+    `include "test_proc.svh"
+
+    class arr extends fw_component implements fw_step_if;
+        typedef struct { int x; bit [3:0][1:0] tbl; } params_t;
+        static function params_t mk_params(int x = 2, bit [3:0][1:0] tbl = 8'b11_10_01_00);
+            params_t p;
+            p.x = x;
+            p.tbl = tbl;
+            return p;
+        endfunction
+        `fw_component_params
+        `fw_component_utils(arr)
+        fw_output #(bit [3:0]) out;
+        bit [3:0] a[4];
+        bit [1:0] i;
+        virtual function void build();
+            out = fw_output #(bit [3:0])::create("out", this);
+        endfunction
+        virtual function void step();
+            bit [7:0] t[2];
+            t[0] = 8'(params.x);
+            t[1] = 8'(params.tbl[i]);
+            a[i] = t[0][3:0] + t[1][3:0];
+            i = i + 2'd1;
+            out.write(a[i]);
+        endfunction
+    endclass
+
+    class px extends fw_component implements fw_step_if;
+        typedef struct { int x; } params_t;
+        static function params_t mk_params(int x = 3);
+            params_t p;
+            p.x = x;
+            return p;
+        endfunction
+        `fw_component_params
+        `fw_component_utils(px)
+        fw_output #(bit [7:0]) out;
+        virtual function void build();
+            out = fw_output #(bit [7:0])::create("out", this);
+        endfunction
+        virtual function void step();
+            out.write(8'(params.x));
+        endfunction
+    endclass
+
+    class top extends test_proc_top;
+        `fw_component_utils(top)
+        arr c;
+        px d;
+        virtual function void build();
+            super.build();
+            c = arr::create("c", this);
+            d = px::create("d", this);
+        endfunction
+    endclass
+
+endpackage
+"""
+
+
+def test_unpacked_arrays_and_params(tmp_path):
+    """A fixed-size unpacked array in component state or a block local
+    lowers to an array net. A step block reads a params field as its
+    module parameter; an indexed read of a packed array of wider elements
+    specializes the module, its params folded, the array a localparam table."""
+    src = tmp_path / "top.sv"
+    src.write_text(ARRAYS_SRC)
+    sc = spec_dir() / "conformance" / "proc_counter"
+    r = elaborate([str(src)], top="scenario::top", incdirs=[str(sc), str(sc.parent / "_lib")])
+    assert r.ok, "\n".join(map(str, r.diags))
+    ctxt, top = r.to_ir()
+    assert [(d.id, d.path) for d in r.ir_diags] == [("FW-I-EMIT-SPEC", "top.c")]
+    res = emit_sv(ctxt, top, tmp_path / "gen", top_module="ptop")
+    gen = res.files[0].parent
+    text = (gen / "arr.sv").read_text()
+    assert "logic [3:0] a [4];" in text, text
+    assert "logic [7:0] t [2];" in text, text
+    assert "params__tbl [3:0] = '{3, 2, 1, 0};" in text, text
+    assert "8'(32'd2)" in text and "8'(params__tbl[i_v])" in text, text
+    assert "params." not in text, text
+    text = (gen / "px.sv").read_text()
+    assert "parameter int x = 3" in text and "8'(x)" in text, text
