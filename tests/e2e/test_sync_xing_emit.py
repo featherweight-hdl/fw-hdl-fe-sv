@@ -501,3 +501,52 @@ def test_notify_xtor_cocotb(tmp_path, monkeypatch, wait):
                 log_file=str(log), results_xml=str(tmp_path / "results.xml"))
     got = [l for l in log.read_text().splitlines() if l.startswith("R ")]
     assert got == ["R 1 3 5 7 9 bad 0"], log.read_text()[-3000:]
+
+
+HELD = """
+    // A held crossing (fw-hdl docs/design/held-crossing.md): run() reads
+    // the given value in place from get to done.
+    class own extends fw_component implements fw_step_if, fw_run_if;
+        `fw_component_utils(own)
+        fw_from_sync_held #(bit [7:0]) starts;
+        fw_to_sync #(bit [7:0])        outs;
+        fw_output #(bit)       b;
+        fw_output #(bit [7:0]) o;
+        virtual function void build();
+            starts = fw_from_sync_held #(bit [7:0])::create("starts", this);
+            outs   = fw_to_sync #(bit [7:0])::create("outs", this);
+            b      = fw_output #(bit)::create("b", this);
+            o      = fw_output #(bit [7:0])::create("o", this);
+        endfunction
+        virtual function void step();
+            bit [7:0] t;
+            b.write(starts.busy());
+            if (starts.ready()) void'(starts.give(8'd5));
+            if (outs.take(t)) o.write(t);
+        endfunction
+        virtual task run();
+            bit [7:0] s;
+            forever begin
+                starts.get(s);
+                fw_clock_domain::tick(this);
+                outs.put(s + 8'd1);
+                starts.done();
+            end
+        endtask
+    endclass
+"""
+
+
+def test_held_lowered(tmp_path):
+    # No queue register for starts: run() reads starts_data; the window
+    # is starts_busy, which the step reads through busy().
+    src = tmp_path / "xs.sv"
+    src.write_text(HEAD + HELD + TAIL)
+    r = elaborate([str(src)], top="xs::top", incdirs=[str(LIB)], lower=True)
+    assert r.ok, "\n".join(map(str, r.diags))
+    ctxt, top = r.to_ir(lower_run=True)
+    emit_sv(ctxt, top, tmp_path / "gen", top_module="ptop")
+    text = (tmp_path / "gen" / "own.sv").read_text()
+    assert "b <= starts_busy;" in text, text
+    assert "starts_data = 8'd5;" in text and "starts_busy = run__state" in text, text
+    assert "(starts_data + 8'd1)" in text and "run_starts_q" not in text, text

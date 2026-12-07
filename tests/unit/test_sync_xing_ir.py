@@ -149,3 +149,62 @@ def test_class_local_type_and_export_task(tmp_path):
             "step": (ir.ProcKind.STEP, [(["reqs"], "take"), (["rsps"], "give")]),
             "access": (ir.ProcKind.TASK, [(["reqs"], "put"), (["rsps"], "get")]),
         }
+
+
+_HELD = """
+`timescale 1ns/1ps
+`include "fw_hdl_macros.svh"
+package hp;
+    import fw_hdl_pkg::*;
+    class xc extends fw_component implements fw_step_if;
+        `fw_component_utils(xc)
+        fw_from_sync_held #(bit [7:0]) starts;
+        fw_to_sync #(bit [7:0])        outs;
+        fw_output #(bit)       b;
+        fw_output #(bit [7:0]) o;
+        virtual function void build();
+            starts = fw_from_sync_held #(bit [7:0])::create("starts", this);
+            outs   = fw_to_sync #(bit [7:0])::create("outs", this);
+            b      = fw_output #(bit)::create("b", this);
+            o      = fw_output #(bit [7:0])::create("o", this);
+        endfunction
+        virtual function void step();
+            bit [7:0] t;
+            b.write(starts.busy());
+            if (starts.ready()) void'(starts.give(8'd5));
+            if (outs.take(t)) o.write(t);
+        endfunction
+    endclass
+    class top extends fw_component implements fw_run_if;
+        `fw_component_utils(top)
+        xc x;
+        virtual function void build();
+            x = xc::create("x", this);
+        endfunction
+        virtual task run();
+            bit [7:0] s;
+            forever begin
+                x.starts.get(s);
+                x.outs.put(s);
+                x.starts.done();
+            end
+        endtask
+    endclass
+endpackage
+"""
+
+
+def test_held_crossing(tmp_path):
+    # fw_from_sync_held (fw-hdl docs/design/held-crossing.md): a from_sync
+    # crossing with held=True; the process side calls get and done, the
+    # sync side busy, ready and give.
+    f = tmp_path / "hp.sv"
+    f.write_text(_HELD)
+    r, ctxt = _ir([f], "hp::top", [])
+    xs = _xings(ctxt.type_m["xc"])
+    assert xs["starts"].direction == ir.SyncXingDir.FROM_SYNC and xs["starts"].held
+    assert _uses(ctxt.type_m["xc"])["step"][1] == [
+        (["starts"], "busy"), (["starts"], "ready"), (["starts"], "give"), (["outs"], "take")]
+    assert [m for _, m in _uses(ctxt.type_m["top"])["run"][1]] == ["get", "put", "done"]
+    objs = {o["path"]: o for o in r.netlist()["objects"]}
+    assert objs["top.x.starts"]["held"] is True and objs["top.x.starts"]["dir"] == "from_sync"

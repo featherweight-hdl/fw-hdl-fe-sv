@@ -143,7 +143,7 @@ def _emit(ctxt, top, out_dir, extern_files, top_module, filelist, width_params, 
     wp = lower_type_params_to_widths(ctxt) if width_params else None
     from zuspec.synth.passes.run_lower import RunLowerOptions
     from zuspec.synth.proc import sched
-    from zuspec.synth.proc.from_core import Q3_FIXES, Q3_FIXES_DEFAULT
+    from zuspec.synth.proc.from_core import KNOWN_FIXES as Q3_FIXES, Q3_FIXES_DEFAULT
     for pname, fixes in (("run_q3_fix_off", run_q3_fix_off), ("run_q3_fix_on", run_q3_fix_on)):
         bad = set(fixes) - Q3_FIXES
         if bad:

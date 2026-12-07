@@ -802,7 +802,7 @@ class IrMapper:
              "sync_notify": ir.SyncXingDir.NOTIFY}[x.dir]
         return ir.Field(name=x.name if name is None else name,
                         datatype=ir.DataTypeSyncXing(direction=d, element_type=dtype,
-                                                     depth=x.depth))
+                                                     depth=x.depth, held=x.held))
 
     def _sig_type(self, s: FwSignal, o) -> ir.DataType:
         """The type of signal ``s`` in the code of ``o`` (None: concrete)."""

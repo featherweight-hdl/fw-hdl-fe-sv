@@ -428,10 +428,11 @@ def test_api_port_unbound_needs_a_lowering_top():
     assert not r.ok and any(d.id == "FW-E-SOCK-UNBOUND" for d in r.diags), r.diags
 
 
-def test_api_port_bound_is_not_lowered(tmp_path):
+def test_api_port_bound_is_inlined(tmp_path):
     # A port bound to an export (here std's own pin endpoint) is a call into
-    # another component's task (P6): lowering it to pins would drop the
-    # binding, so it is an error, named.
+    # another component's task (P6): the export's task is inlined into
+    # run(), down to its crossings, which become std get/put pins of the
+    # caller (`<port>__<crossing>`), with the callee's item type.
     src = tmp_path / "bound.sv"
     src.write_text("""`include "fw_hdl_macros.svh"
 package bound_pkg;
@@ -461,9 +462,15 @@ package bound_pkg;
     endclass
 endpackage
 """)
-    from zuspec.synth.passes.sync_xing_lower import SyncXingLowerError
     r = elaborate([str(SRC / "acc_api_pkg.sv"), str(src)], top="bound_pkg::btop", lower=True)
     assert r.ok, "\n".join(map(str, r.diags))
     ctxt, top = r.to_ir(lower_run=True)
-    with pytest.raises(SyncXingLowerError, match="port 'u.req' is bound.*P6"):
-        emit_sv(ctxt, top, tmp_path / "gen")
+    emit_sv(ctxt, top, tmp_path / "gen")
+    hdr = (tmp_path / "gen" / "acc_api.sv").read_text().split(");", 1)[0]
+    for decl in ("input logic req__rsp_valid", "output logic req__rsp_ready",
+                 "acc_req_t req__rsp_data"):
+        assert decl in hdr, hdr
+    assert "req_valid" not in hdr, hdr
+    # the parent joins u's pins to u_req's crossing on nets: neither is a top port
+    top_hdr = (tmp_path / "gen" / "btop.sv").read_text().split(");", 1)[0]
+    assert "u_req__rsp_" not in top_hdr and "u_req_rsp_" not in top_hdr, top_hdr

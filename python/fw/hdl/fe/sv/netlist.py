@@ -189,8 +189,11 @@ def _object_l1(rt, o: FwObject) -> Dict[str, Any]:
             d["role"] = _ROLE[o.kind]
         return d
     if isinstance(o, FwXing):
-        return {"path": o.path, "kind": o.kind, "dir": o.dir, "type": spell(o.dtype),
-                "depth": o.depth}
+        d = {"path": o.path, "kind": o.kind, "dir": o.dir, "type": spell(o.dtype),
+             "depth": o.depth}
+        if o.held:
+            d["held"] = True
+        return d
     if isinstance(o, (FwEndpoint, FwCfg)):
         d = {"path": o.path, "kind": o.kind, "type": spell(o.cls)}
         if o.proto is not None:

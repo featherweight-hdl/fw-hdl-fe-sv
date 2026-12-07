@@ -245,7 +245,7 @@ class FwEndpoint(FwObject):
 class FwXing(FwObject):
     """A task-to-sync crossing (processes.md, "Task-sync crossings"): an
     ``fw_to_sync #(T)`` (``dir`` "to_sync"), ``fw_from_sync #(T)``
-    ("from_sync") or ``fw_sync_notify #(T)`` ("sync_notify", processes.md,
+    ("from_sync"; ``held`` for ``fw_from_sync_held #(T)``) or ``fw_sync_notify #(T)`` ("sync_notify", processes.md,
     "Notify crossings"), owned by its parent component. ``dtype``/``ttype`` as for
     a signal."""
     kind: str = XING
@@ -253,6 +253,7 @@ class FwXing(FwObject):
     dtype: Any = None                        # the slang type T
     ttype: Any = None                        # T as written (a TType), or None
     depth: int = 1
+    held: bool = False
 
 
 @dc.dataclass(eq=False)

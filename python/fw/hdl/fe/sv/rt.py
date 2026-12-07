@@ -356,6 +356,7 @@ class FeRt:
         owner. Its methods run only in processes, which elaboration doesn't
         run."""
         name_sym = name if isinstance(name, Sym) else None
+        held = api == "fw_from_sync_held"
         name = vx.to_str(name)
         parent = self._parent(unwrap(sv_parent), name)
         if parent is None:
@@ -367,7 +368,8 @@ class FeRt:
             ttype = TType(t, tainted=True) if ct.tainted else ct.args.get("T", TType(t))
         sv = self.interp.allocate(cls)
         x = FwXing(name=name, parent=parent, sv=sv, cls=ty.canon(cls),
-                   type_name=ty.type_name(cls), dir=api[len("fw_"):], dtype=t,
+                   type_name=ty.type_name(cls),
+                   dir="from_sync" if held else api[len("fw_"):], held=held, dtype=t,
                    ttype=ttype, depth=vx.to_int(depth), ctx=self.ctx(), name_sym=name_sym)
         if self._register(x):
             self.xings.append(x)
@@ -1006,7 +1008,7 @@ class FeIntrinsics(Intrinsics):
                 return rt.connect(this, a[0], "connect", this_sym)
             if name == "tie":
                 return rt.tie(this, a[0], this_sym)
-        elif api in ("fw_to_sync", "fw_from_sync", "fw_sync_notify"):
+        elif api in ("fw_to_sync", "fw_from_sync", "fw_from_sync_held", "fw_sync_notify"):
             if name == "create":
                 return rt.create_xing(owner, api, a[0], a[1], a[2] if len(a) > 2 else 1)
             if name in ("subscribe", "unsubscribe"):
