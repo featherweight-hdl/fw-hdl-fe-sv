@@ -74,3 +74,21 @@ def test_write_join_missing_pin():
     hdr = "module t_pins(\n  input logic a_x_valid,\n  output logic a_x_ready\n);\nendmodule\n"
     with pytest.raises(ValueError, match="join n"):
         write_join("t", [("n", "a_x", "b_y")], hdr)
+
+
+def test_write_join_bypass():
+    # batch 10.1a: a pass-through c between joins cmd_a (a -> c) and cmd_d (c -> d) is cut out
+    from fw.hdl.fe.sv.modtop import bypass_joins, write_join
+    js = [("cmd_a", "a_cmd", "c_i"), ("cmd_d", "c_o", "d_cmd")]
+    assert bypass_joins(js, ["c"]) == ([("cmd_a", "a_cmd", "d_cmd")], [("c_i", "c_o")])
+    ports = [(d, f"{i}_{r}") for i in ("a_cmd", "c_i") for d, r in (("output", "valid"), ("input", "ready"), ("output", "data"))]
+    ports = [("input" if d == "output" else "output", n) if n.startswith("c_") else (d, n) for d, n in ports]
+    ports += [(d, f"{i}_{r}") for i in ("c_o",) for d, r in (("output", "valid"), ("input", "ready"), ("output", "data"))]
+    ports += [("input", "d_cmd_valid"), ("output", "d_cmd_ready"), ("input", "d_cmd_data")]
+    hdr = "module t_pins(\n" + ",\n".join(f"  {d} logic {n}" for d, n in ports) + "\n);\nendmodule\n"
+    sv = write_join("t", js, hdr, bypass=["c"])
+    assert ".d_cmd_valid(cmd_a_valid)" in sv and ".a_cmd_ready(cmd_a_ready)" in sv
+    assert ".c_i_valid(1'b0)" in sv and ".c_o_ready(1'b0)" in sv and ".c_o_valid()" in sv
+    assert "module t(\n\n);" in sv          # no outer pins left
+    with pytest.raises(ValueError, match="bypass x"):
+        bypass_joins(js, ["x"])

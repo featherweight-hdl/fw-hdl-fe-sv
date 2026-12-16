@@ -38,6 +38,7 @@ def emit_sv(ctxt: ir.Context, top: str, out_dir, *, extern_files: Sequence[str] 
             run_q3_fix_off: Sequence[str] = (), run_q3_fix_on: Sequence[str] = (),
             run_retime_iv: bool = True,
             run_loop_attrs: Optional[str] = None,
+            run_port_depth: Optional[str] = None,
             run_pass_log: Optional[str] = None,
             run_engine: str = "as-written",
             block_engines: Optional[Dict[str, str]] = None,
@@ -72,7 +73,10 @@ def emit_sv(ctxt: ir.Context, top: str, out_dir, *, extern_files: Sequence[str] 
     default: ``Q3_FIXES_DEFAULT``, fixes 2 and 3b); off wins. ``run_retime_iv``
     runs the lowering's retime_iv stage (``zuspec.synth.proc.retime_iv``; on
     by default). ``run_loop_attrs`` sets directives on the source loops of
-    run() (``RunLowerOptions.loop_attrs``: "0:fw_ii=1;0.0:fw_unroll"). ``run_pass_log`` names a file the optimizer appends
+    run() (``RunLowerOptions.loop_attrs``: "0:fw_ii=1;0.0:fw_unroll"). ``run_port_depth``
+    sets the buffer depth of engine ports (``RunLowerOptions.port_depth``:
+    "rd_data.cmd=0;..."; 0 on a get port: no buffer of its own, it reads the
+    producer's; default 1). ``run_pass_log`` names a file the optimizer appends
     one JSON line per pass application to (name, time, sizes before and
     after; ``zuspec.synth.proc.equiv.run_checked``). ``run_engine`` names
     the engine that schedules each ``run()`` (``zuspec.synth.proc.sched``
@@ -100,6 +104,7 @@ def emit_sv(ctxt: ir.Context, top: str, out_dir, *, extern_files: Sequence[str] 
                  run_optimize_budget_s=run_optimize_budget_s,
                  run_q3_fix_off=run_q3_fix_off, run_q3_fix_on=run_q3_fix_on,
                  run_retime_iv=run_retime_iv, run_loop_attrs=run_loop_attrs,
+                 run_port_depth=run_port_depth,
                  run_pass_log=run_pass_log,
                  run_engine=run_engine, block_engines=block_engines,
                  run_timing_model=run_timing_model, run_retime=run_retime,
@@ -127,6 +132,7 @@ def _emit(ctxt, top, out_dir, extern_files, top_module, filelist, width_params, 
           run_q3_fix_off: Sequence[str] = (), run_q3_fix_on: Sequence[str] = (),
           run_retime_iv: bool = True, run_pass_log: Optional[str] = None,
           run_loop_attrs: Optional[str] = None,
+          run_port_depth: Optional[str] = None,
           run_engine: str = "as-written", block_engines: Optional[Dict[str, str]] = None,
           run_timing_model: Optional[str] = None,
           run_timing_period_ns: Optional[float] = None,
@@ -167,6 +173,7 @@ def _emit(ctxt, top, out_dir, extern_files, top_module, filelist, width_params, 
                                    - set(run_q3_fix_off),
                             retime_iv=run_retime_iv,
                             loop_attrs=run_loop_attrs,
+                            port_depth=run_port_depth,
                             pass_log=run_pass_log,
                             timing_model=run_timing_model or None,
                             timing_period=period,

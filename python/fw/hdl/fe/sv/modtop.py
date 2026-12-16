@@ -59,11 +59,36 @@ def _pins(pins_sv: str) -> Dict[str, Tuple[str, str]]:
     return {n: (d, t) for d, t, n in _PORT.findall(pins_sv.split(");")[0])}
 
 
-def write_join(top: str, joins: Sequence[Join], pins_sv: str) -> str:
+def bypass_joins(joins: Sequence[Join], bypass: Sequence[str]) -> Tuple[List[Join], List[Tuple[str, str]]]:
+    """Joins with each instance in ``bypass`` (a pass-through stage between two
+    joins: ``net1: p -> <b>_<x>`` and ``net2: <b>_<y> -> q``) cut out: one
+    join ``net1: p -> q``. Returns (joins, [(b_x, b_y), ...]) (batch 10.1a)."""
+    out, cut = list(joins), []
+    for b in bypass:
+        ins = [j for j in out if j[2].startswith(f"{b}_")]
+        outs = [j for j in out if j[1].startswith(f"{b}_")]
+        if len(ins) != 1 or len(outs) != 1:
+            raise ValueError(f"bypass {b}: want one joined input and one joined output, "
+                             f"got {[j[0] for j in ins]} / {[j[0] for j in outs]}")
+        (n1, p, bx), (_, by, q) = ins[0], outs[0]
+        out = [j for j in out if j not in (ins[0], outs[0])] + [(n1, p, q)]
+        cut.append((bx, by))
+    return sorted(out), cut
+
+
+def write_join(top: str, joins: Sequence[Join], pins_sv: str,
+               bypass: Sequence[str] = ()) -> str:
     """SV of module ``top`` wrapping ``<top>_pins`` (header text ``pins_sv``):
-    each join's pin triples become one internal net; other pins pass through."""
+    each join's pin triples become one internal net; other pins pass through.
+    ``bypass``: instances cut out of their channel (:func:`bypass_joins`);
+    their inputs are tied off (valid/ready 0) and outputs left open, so
+    synthesis removes them."""
     ports = _pins(pins_sv)
     wires, conn = [], {}
+    joins, cut = bypass_joins(joins, bypass)
+    for bx, by in cut:
+        conn.update({f"{bx}_valid": "1'b0", f"{bx}_data": "'0", f"{by}_ready": "1'b0",
+                     f"{bx}_ready": "", f"{by}_valid": "", f"{by}_data": ""})
     for net, p, q in joins:
         for r in ("valid", "data", "ready"):
             if f"{p}_{r}" not in ports or f"{q}_{r}" not in ports:
@@ -81,14 +106,16 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
                     defines: Optional[Dict[str, str]] = None,
                     imports: Sequence[str] = (),
                     types_package: Optional[str] = None,
-                    work_dir=None, **emit_kw) -> dict:
+                    work_dir=None, bypass: Sequence[str] = (), **emit_kw) -> dict:
     """Emit module top ``top`` (G- or P-form) from ``sources`` (rv_if,
     item-type packages, the engines and the top; in compile order) into
     ``out_dir``: ``<top>.sv`` (join wrapper + ``<top>_pins``), the engines'
     modules, the types package (``types_package``, default
     ``<top>_types_pkg``) and ``files.f`` (types package, modules, ``<top>.sv``).
     ``imports``: packages the item types come from. ``emit_kw`` goes to
-    :func:`.emit.emit_sv`. Returns ``{"joins": [...], "files": [...]}``."""
+    :func:`.emit.emit_sv`. ``bypass``: pass-through instances cut out of
+    their channels in the wrapper (:func:`write_join`; default none).
+    Returns ``{"joins": [...], "files": [...]}``."""
     from . import elaborate
     from .emit import emit_sv
     defines = dict(defines or {})
@@ -116,7 +143,7 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
     res = emit_sv(ctxt, itop, out_dir, top_module=f"{top}_pins", types_package=tp, **emit_kw)
     pins = out_dir / f"{top}_pins.sv"
     pins_sv = pins.read_text()
-    (out_dir / f"{top}.sv").write_text(write_join(top, joins, pins_sv) + "\n" + pins_sv)
+    (out_dir / f"{top}.sv").write_text(write_join(top, joins, pins_sv, bypass) + "\n" + pins_sv)
     pins.unlink()
     mods = [Path(f).name for f in res.files if Path(f).name not in (pins.name, f"{tp}.sv")]
     order = ([f"{tp}.sv"] if (out_dir / f"{tp}.sv").exists() else []) + mods + [f"{top}.sv"]
