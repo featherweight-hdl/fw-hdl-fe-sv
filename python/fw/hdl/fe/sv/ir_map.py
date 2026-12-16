@@ -653,6 +653,7 @@ class IrMapper:
         self._vtypes: Dict[str, str] = {}     # value type signature -> type_m key
         self._anon = 0
         self._mapper = None                   # zuspec-fe-sv SVMapper, for API classes
+        self.pform: Dict[str, Any] = {}       # class name -> P-form module instance (pform.py)
 
     def run(self) -> Tuple[ir.Context, str]:
         top = self._component(self.rt.top)
@@ -1038,6 +1039,25 @@ class IrMapper:
         pm = ProcMapper(reporter=rep, fields=names, emit=True, type_fn=self._type,
                         lower_run=self.lower_run)
         blocks = pm.map(c.cls)
+        funcs, consts = pm.funcs, pm.consts
+        mod = self.pform.get(c.cls.name)
+        if mod is not None:
+            # A P-form engine's stand-in class (pform.py): its run() is the
+            # module's always block (zuspec-fe-sv ModuleMapper).
+            from zuspec.fe.sv.module_mapper import ModuleMapper
+            mc = ModuleMapper(self._type, reporter=rep).map(mod)
+            if mc is not None:
+                # A G-form module (always_ff guarded actions): rewrite its
+                # actions block into a run() task (zuspec-synth guarded_to_task).
+                from zuspec.synth.passes.guarded_to_task import is_gform, guarded_to_task
+                if is_gform(mc):
+                    guarded_to_task(mc)
+            blocks = list(mc.proc_blocks) if mc is not None else []
+            # the module's own functions and tables, not the stand-in class's
+            funcs = list(mc.proc_funcs or []) if mc is not None else []
+            consts = list(mc.proc_consts or []) if mc is not None else []
+            for b in blocks:
+                b.lower = self.lower_run
         t.api_impls = pm.api_impls
         for e in rep.errors:
             code, _, msg = e.message.partition(": ")
@@ -1082,8 +1102,8 @@ class IrMapper:
             if b.reset_body or any(True for _ in _in_resets(b.body)):
                 b.reset = ir.DomainRef(kind="fw_reset_kind", target=[])
         t.proc_blocks = blocks
-        t.proc_funcs = pm.funcs
-        t.proc_consts = pm.consts
+        t.proc_funcs = funcs
+        t.proc_consts = consts
 
     def _arrays_of(self, o) -> set:
         """The array fields (by name) of a component's IR type."""
@@ -2402,12 +2422,13 @@ def _dmap(m) -> dict:
 
 
 def to_ir(rt, parameterize: bool = True, require_param: bool = False,
-          lower_run: bool = False) -> Tuple[ir.Context, str, List[Diag]]:
+          lower_run: bool = False, pform=None) -> Tuple[ir.Context, str, List[Diag]]:
     """The design ``rt`` elaborated, as structural Zuspec IR: the context,
     the top's type name, and the mapping's diagnostics (§6.6). With
     ``lower_run``, each ``run()`` within the lowered subset is marked for
     lowering (``ProcBlock.lower``; fw-hdl run-lowering-plan.md)."""
     m = IrMapper(rt, parameterize, require_param)
     m.lower_run = lower_run
+    m.pform = dict(pform or {})
     ctxt, top = m.run()
     return ctxt, top, m.diags
