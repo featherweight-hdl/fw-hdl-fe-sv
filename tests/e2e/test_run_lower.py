@@ -189,9 +189,10 @@ def test_tick_every_n_passes(tmp_path):
     # cycle leaving the loop before its tick (zuspec-synth
     # test_proc_from_core counts the adds: n, not 8).
     _, _, text = _emit(tmp_path, ["ACC_N=8", "ACC_TICKC=2"])
-    # the counter's top bit is never set: declared with its 3 live bits
-    # (zuspec-synth run_lower project, plan C3.1)
-    assert "logic [2:0] run_i;" in text, text
+    # the counter's top bit is never set (zuspec-synth run_lower project,
+    # plan C3.1), and since P6 its low bit, always 0 as i steps by n=2, is
+    # not stored either (read back as {run_i, 1'd0}): 2 live bits of i[3:0]
+    assert "logic [1:0] run_i;" in text, text
 
 
 def test_without_the_option(tmp_path):
