@@ -85,7 +85,8 @@ class ElabResult:
         return self.rt.top if self.rt else None
 
     def to_ir(self, parameterize: bool = True, require_param: bool = False,
-              lower_run: bool = False, pform_top: Optional[str] = None):
+              lower_run: bool = False, pform_top: Optional[str] = None,
+              lower_opts=None):
         """Structural Zuspec IR: ``(Context, top type name)``.
 
         With ``parameterize`` (the default) each class is one IR type with
@@ -120,7 +121,8 @@ class ElabResult:
             # bodies come from the module instances under ``pform_top``.
             from .pform import pform_bodies
             pform = pform_bodies(self.rt.compile_result[0], pform_top)
-        ctxt, top, diags = to_ir(self.rt, parameterize, require_param, lower_run, pform)
+        ctxt, top, diags = to_ir(self.rt, parameterize, require_param, lower_run, pform,
+                                  lower_opts=lower_opts)
         self.ir_diags = list(low) + diags
         errs = [d for d in self.ir_diags if d.severity == "error"]
         if errs:

@@ -643,6 +643,7 @@ class IrMapper:
         self.parameterize = parameterize
         self.require_param = require_param
         self.lower_run = False              # lower run() (to_ir's lower_run)
+        self.lower_opts = None              # LowerOptions for map-time moves (to_ir's)
         self.ctxt = ir.Context()
         self.diags: List[Diag] = []
         self._sig: Dict[str, str] = {}        # structural key -> type name
@@ -1051,7 +1052,7 @@ class IrMapper:
                 # actions block into a run() task (zuspec-synth guarded_to_task).
                 from zuspec.synth.passes.guarded_to_task import is_gform, guarded_to_task
                 if is_gform(mc):
-                    guarded_to_task(mc)
+                    guarded_to_task(mc, opts=self.lower_opts)
             blocks = list(mc.proc_blocks) if mc is not None else []
             # the module's own functions and tables, not the stand-in class's
             funcs = list(mc.proc_funcs or []) if mc is not None else []
@@ -2422,13 +2423,17 @@ def _dmap(m) -> dict:
 
 
 def to_ir(rt, parameterize: bool = True, require_param: bool = False,
-          lower_run: bool = False, pform=None) -> Tuple[ir.Context, str, List[Diag]]:
+          lower_run: bool = False, pform=None,
+          lower_opts=None) -> Tuple[ir.Context, str, List[Diag]]:
     """The design ``rt`` elaborated, as structural Zuspec IR: the context,
     the top's type name, and the mapping's diagnostics (§6.6). With
     ``lower_run``, each ``run()`` within the lowered subset is marked for
-    lowering (``ProcBlock.lower``; fw-hdl run-lowering-plan.md)."""
+    lowering (``ProcBlock.lower``; fw-hdl run-lowering-plan.md).
+    ``lower_opts``: a zuspec-synth ``LowerOptions`` whose map-time moves
+    (``precompute``, ``complement``) apply to G-form modules."""
     m = IrMapper(rt, parameterize, require_param)
     m.lower_run = lower_run
+    m.lower_opts = lower_opts
     m.pform = dict(pform or {})
     ctxt, top = m.run()
     return ctxt, top, m.diags

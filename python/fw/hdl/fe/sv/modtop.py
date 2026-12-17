@@ -76,6 +76,35 @@ def bypass_joins(joins: Sequence[Join], bypass: Sequence[str]) -> Tuple[List[Joi
     return sorted(out), cut
 
 
+def join_ports(top_inst) -> Dict[str, str]:
+    """Engine port ``<inst>_<port>`` -> ``<module>.<port>`` (the
+    RunLowerOptions.port_depth key) of a module top."""
+    eng, _ = children(top_inst)
+    return {f"{n}_{p.name}": f"{i.definition.name}.{p.name}"
+            for n, i in eng.items() for p in _ifports(i)}
+
+
+def shared_depths(joins: Sequence[Join], ports: Dict[str, str],
+                  shared: Sequence[str]) -> str:
+    """port_depth entries giving each joined channel picked by ``shared`` one
+    2-entry buffer (fw-hdl-model's RV_SHARED=1 RV_BUF=2): depth 2 on the
+    producer's put port (room = not full, registered), depth 0 on the
+    consumer's get port (has/item = the producer's valid/data, ready = the
+    pop). One item per clock, 1 cycle load-to-has. ``shared``: consumer ends
+    as ``<module>.<port>``, or ``all``. ``joins``: after any bypass (batch 12.1)."""
+    want = set(shared)
+    out, seen = [], set()
+    for _, p, q in joins:
+        if "all" in want or ports[q] in want:
+            out += [f"{ports[p]}=2", f"{ports[q]}=0"]
+            seen.add(ports[q])
+    bad = sorted(want - seen - {"all"})
+    if bad:
+        raise ValueError(f"shared {bad}: not the consumer end of a joined channel "
+                         f"(have {sorted(ports[q] for _, _, q in joins)})")
+    return ";".join(out)
+
+
 def write_join(top: str, joins: Sequence[Join], pins_sv: str,
                bypass: Sequence[str] = ()) -> str:
     """SV of module ``top`` wrapping ``<top>_pins`` (header text ``pins_sv``):
@@ -106,7 +135,9 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
                     defines: Optional[Dict[str, str]] = None,
                     imports: Sequence[str] = (),
                     types_package: Optional[str] = None,
-                    work_dir=None, bypass: Sequence[str] = (), **emit_kw) -> dict:
+                    work_dir=None, bypass: Sequence[str] = (),
+                    shared: Sequence[str] = (), run_precompute: str = "",
+                    run_compl: str = "", **emit_kw) -> dict:
     """Emit module top ``top`` (G- or P-form) from ``sources`` (rv_if,
     item-type packages, the engines and the top; in compile order) into
     ``out_dir``: ``<top>.sv`` (join wrapper + ``<top>_pins``), the engines'
@@ -115,7 +146,12 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
     ``imports``: packages the item types come from. ``emit_kw`` goes to
     :func:`.emit.emit_sv`. ``bypass``: pass-through instances cut out of
     their channels in the wrapper (:func:`write_join`; default none).
-    Returns ``{"joins": [...], "files": [...]}``."""
+    ``shared``: joined channels (consumer ``<module>.<port>``, or ``all``)
+    given one shared 2-entry buffer (:func:`shared_depths`); an explicit
+    ``run_port_depth`` entry for the same port wins. ``run_precompute`` /
+    ``run_compl``: G-form retiming moves (zuspec-synth
+    ``LowerOptions.precompute`` / ``.complement``, ``"comp.action,.."``),
+    applied when the engines are mapped. Returns ``{"joins": [...], "files": [...]}``."""
     from . import elaborate
     from .emit import emit_sv
     defines = dict(defines or {})
@@ -132,13 +168,20 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
         raise RuntimeError(f"{top}: slang errors {errs[:3]}")
     ti = top_instance(c, top)
     joins = channel_joins(ti)
-    pkg = work / f"{top}_pf_pkg.sv"
+    if shared:
+        sd = shared_depths(bypass_joins(joins, bypass)[0], join_ports(ti), shared)
+        emit_kw["run_port_depth"] = ";".join(x for x in (sd, emit_kw.get("run_port_depth")) if x)
+    pkg =work / f"{top}_pf_pkg.sv"
     pkg.write_text(gen_pkg(ti, f"{top}_pf_pkg", list(imports)))
     r = elaborate([str(f) for f in sources] + [str(pkg)], top=f"{top}_pf_pkg::top",
                   defines=defines, lower=True)
     if not r.ok:
         raise RuntimeError(f"{top}: elaborate: {r.diags[:5]}")
-    ctxt, itop = r.to_ir(lower_run=True, pform_top=top)
+    lopts = None
+    if run_precompute or run_compl:
+        from zuspec.synth.proc.lower import LowerOptions
+        lopts = LowerOptions(precompute=run_precompute, complement=run_compl)
+    ctxt, itop = r.to_ir(lower_run=True, pform_top=top, lower_opts=lopts)
     tp = types_package or f"{top}_types_pkg"
     res = emit_sv(ctxt, itop, out_dir, top_module=f"{top}_pins", types_package=tp, **emit_kw)
     pins = out_dir / f"{top}_pins.sv"

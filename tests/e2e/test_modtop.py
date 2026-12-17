@@ -92,3 +92,25 @@ def test_write_join_bypass():
     assert "module t(\n\n);" in sv          # no outer pins left
     with pytest.raises(ValueError, match="bypass x"):
         bypass_joins(js, ["x"])
+
+
+def test_shared_depths():
+    # batch 12.1: a shared 2-entry buffer per joined channel = producer put depth 2 + consumer get depth 0
+    from fw.hdl.fe.sv.modtop import bypass_joins, join_ports, shared_depths
+    from fw.hdl.fe.sv.pform import top_instance
+    top, _, srcs = _srcs("glib", "eng")
+    c = pyslang.ast.Compilation()
+    for f in srcs:
+        c.addSyntaxTree(pyslang.syntax.SyntaxTree.fromText("`define HAND_UNAL 0\n" + f.read_text(), str(f)))
+    from fw.hdl.fe.sv.modtop import channel_joins
+    ti = top_instance(c, top)
+    ports = join_ports(ti)
+    assert ports["a_cmd"] == "rd_addr.cmd" and ports["d_cmd"] == "rd_data.cmd"
+    js = channel_joins(ti)
+    assert shared_depths(js, ports, ["all"]) == \
+        "rd_addr.cmd=2;rd_cmd_chan.i=0;rd_cmd_chan.o=2;rd_data.cmd=0"
+    assert shared_depths(js, ports, ["rd_data.cmd"]) == "rd_cmd_chan.o=2;rd_data.cmd=0"
+    assert shared_depths(bypass_joins(js, ["c"])[0], ports, ["all"]) == "rd_addr.cmd=2;rd_data.cmd=0"
+    assert shared_depths(js, ports, []) == ""
+    with pytest.raises(ValueError, match="shared"):
+        shared_depths(js, ports, ["rd_addr.cmd"])     # a producer end
