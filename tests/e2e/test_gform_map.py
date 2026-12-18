@@ -7,7 +7,7 @@ from pathlib import Path
 import pyslang
 import pytest
 
-AX = Path("/packets/featherweight-ip/fw-verilog-axi")
+AX = Path(__import__("os").environ.get("AX_ROOT") or Path(__file__).resolve().parents[4] / "explore/axi")  # fw-verilog-axi copy in the fw-hdl-gpform tree (AX_ROOT overrides)
 GLIB = AX / "arch/axi_dma/mod/glib/src"
 RV_IF = AX / "arch/elastic/rtl/rv_if.sv"
 BASE = AX / "arch/axi_dma/hand/base"

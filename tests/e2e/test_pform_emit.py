@@ -11,7 +11,7 @@ from pathlib import Path
 import pyslang
 import pytest
 
-AX = Path("/packets/featherweight-ip/fw-verilog-axi/arch/axi_dma")
+AX = Path(__import__("os").environ.get("AX_ROOT") or Path(__file__).resolve().parents[4] / "explore/axi") / "arch/axi_dma"  # fw-verilog-axi copy in the fw-hdl-gpform tree (AX_ROOT overrides)
 SPEC = AX / "mod/spec"
 BASE = AX / "hand/base/p"
 SIDE = {"rd": ("rd_eng_top", ["rd_addr", "rd_cmd_chan", "rd_data"]),
