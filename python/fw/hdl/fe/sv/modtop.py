@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import pyslang
 
-from .pform import _SK, _ifports, _net, children, gen_pkg, top_instance
+from .pform import _SK, _ifports, _net, children, gen_pkg, split_pin_names, top_instance
 
 Join = Tuple[str, str, str]     # (net, producer "<inst>_<port>", consumer "<inst>_<port>")
 
@@ -137,7 +137,8 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
                     types_package: Optional[str] = None,
                     work_dir=None, bypass: Sequence[str] = (),
                     shared: Sequence[str] = (), run_precompute: str = "",
-                    run_compl: str = "", **emit_kw) -> dict:
+                    run_compl: str = "", split: Optional[Dict[str, str]] = None,
+                    **emit_kw) -> dict:
     """Emit module top ``top`` (G- or P-form) from ``sources`` (rv_if,
     item-type packages, the engines and the top; in compile order) into
     ``out_dir``: ``<top>.sv`` (join wrapper + ``<top>_pins``), the engines'
@@ -151,7 +152,10 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
     ``run_port_depth`` entry for the same port wins. ``run_precompute`` /
     ``run_compl``: G-form retiming moves (zuspec-synth
     ``LowerOptions.precompute`` / ``.complement``, ``"comp.action,.."``),
-    applied when the engines are mapped. Returns ``{"joins": [...], "files": [...]}``."""
+    applied when the engines are mapped. ``split``: engine instance ->
+    stream spec (``""`` = automatic): the engine is emitted as one engine
+    per independent stream (zuspec-synth ``passes.split``, batch 19.1a);
+    the top's pins keep their unsplit names. Returns ``{"joins": [...], "files": [...]}``."""
     from . import elaborate
     from .emit import emit_sv
     defines = dict(defines or {})
@@ -172,7 +176,7 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
         sd = shared_depths(bypass_joins(joins, bypass)[0], join_ports(ti), shared)
         emit_kw["run_port_depth"] = ";".join(x for x in (sd, emit_kw.get("run_port_depth")) if x)
     pkg =work / f"{top}_pf_pkg.sv"
-    pkg.write_text(gen_pkg(ti, f"{top}_pf_pkg", list(imports)))
+    pkg.write_text(gen_pkg(ti, f"{top}_pf_pkg", list(imports), split))
     r = elaborate([str(f) for f in sources] + [str(pkg)], top=f"{top}_pf_pkg::top",
                   defines=defines, lower=True)
     if not r.ok:
@@ -180,12 +184,21 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
     lopts = None
     if run_precompute or run_compl:
         from zuspec.synth.proc.lower import LowerOptions
-        lopts = LowerOptions(precompute=run_precompute, complement=run_compl)
-    ctxt, itop = r.to_ir(lower_run=True, pform_top=top, lower_opts=lopts)
+        # 17b (zuspec-synth passes.beatlen) is a map-time move: it runs before precompute
+        lopts = LowerOptions(precompute=run_precompute, complement=run_compl,
+                             beat_len="17b" in (emit_kw.get("run_q3_fix_on") or ()))
+    ctxt, itop = r.to_ir(lower_run=True, pform_top=top, lower_opts=lopts, pform_split=split)
     tp = types_package or f"{top}_types_pkg"
     res = emit_sv(ctxt, itop, out_dir, top_module=f"{top}_pins", types_package=tp, **emit_kw)
     pins = out_dir / f"{top}_pins.sv"
     pins_sv = pins.read_text()
+    if split:
+        # split parts' pins <inst>_s<i>_<port>_* -> the unsplit <inst>_<port>_*
+        ren = split_pin_names(ti, split)
+        if ren:
+            pat = re.compile(r"\b(" + "|".join(map(re.escape, sorted(ren, key=len, reverse=True)))
+                             + r")_(valid|ready|data)\b")
+            pins_sv = pat.sub(lambda m: f"{ren[m.group(1)]}_{m.group(2)}", pins_sv)
     (out_dir / f"{top}.sv").write_text(write_join(top, joins, pins_sv, bypass) + "\n" + pins_sv)
     pins.unlink()
     mods = [Path(f).name for f in res.files if Path(f).name not in (pins.name, f"{tp}.sv")]
@@ -205,10 +218,16 @@ def main(argv=None) -> int:
     ap.add_argument("--import", dest="imports", action="append", default=[],
                     help="package the item types come from")
     ap.add_argument("--types-package")
+    ap.add_argument("--split", action="append", default=[],
+                    help="<inst>[:<spec>]: emit engine <inst> as one engine per stream")
+    ap.add_argument("--depth", action="append", default=[],
+                    help="<module>.<port>=<n>[;..]: run-port buffering depths (run_port_depth)")
     a = ap.parse_args(argv)
     defs = dict((d.split("=", 1) + ["1"])[:2] for d in a.defines)
     r = emit_module_top(a.sources, a.top, a.out, defines=defs, imports=a.imports,
-                        types_package=a.types_package)
+                        types_package=a.types_package,
+                        split=dict((s.split(":", 1) + [""])[:2] for s in a.split),
+                        **({"run_port_depth": ";".join(a.depth)} if a.depth else {}))
     print("joins", [j[0] for j in r["joins"]])
     print("files", r["files"])
     return 0

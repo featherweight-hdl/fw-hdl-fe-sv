@@ -1046,7 +1046,27 @@ class IrMapper:
             # A P-form engine's stand-in class (pform.py): its run() is the
             # module's always block (zuspec-fe-sv ModuleMapper).
             from zuspec.fe.sv.module_mapper import ModuleMapper
+            part = None
+            if isinstance(mod, tuple):
+                # one engine of a split (pform.split; batch 19.1a)
+                mod, spec, part = mod
             mc = ModuleMapper(self._type, reporter=rep).map(mod)
+            if mc is not None and part is not None:
+                from zuspec.synth.passes.split import split as _split, threads as _threads
+                if spec.startswith("threads"):
+                    # "threads[/<streams>]": one run() per stream (19.1b)
+                    nf0 = len(mc.fields)
+                    mc = _threads(mc, spec[len("threads"):].lstrip("/"), opts=self.lower_opts)
+                    # its shared state fields join the class's state fields
+                    rm = {}
+                    for k, f in enumerate(mc.fields[nf0:], nf0):
+                        names[f.name] = rm[k] = len(t.fields) + len(state)
+                        state.append(f)
+                    if rm:
+                        _field_refs(mc.proc_blocks, None,
+                                    {**{i: i for i in range(nf0)}, **rm})
+                else:
+                    mc = _split(mc, spec)[part]
             if mc is not None:
                 # A G-form module (always_ff guarded actions): rewrite its
                 # actions block into a run() task (zuspec-synth guarded_to_task).

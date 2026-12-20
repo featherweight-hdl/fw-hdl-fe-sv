@@ -85,21 +85,93 @@ def children(top_inst) -> Tuple[Dict[str, object], Dict[str, object]]:
     return eng, chan
 
 
-def gen_pkg(top_inst, pkg: str, imports: List[str]) -> str:
-    """The fw-hdl class package for P-form top ``top_inst``; its top class
-    is ``<pkg>::top``. ``imports``: packages the item types come from."""
+def _simple_type(t):
+    """Item types for port-grouping only (names matter, not types)."""
+    from zuspec.ir.core.data_type import DataTypeInt, DataTypeRef
+    if t.canonicalType.kind == _SK.PackedStructType:
+        return DataTypeRef(ref_name=str(t))
+    return DataTypeInt(bits=t.bitWidth, signed=t.isSigned)
+
+
+def split_parts(inst, spec: str = "") -> List[List[str]]:
+    """Port names of each engine that G-form engine instance ``inst`` splits
+    into (zuspec-synth ``passes.split``; ``spec``: ``a,b|c,d`` action groups,
+    empty = automatic streams). Raises ``SplitError`` when it cannot split."""
+    from zuspec.fe.sv.module_mapper import ModuleMapper
+    from zuspec.synth.passes.split import split
+    mm = ModuleMapper(_simple_type)
+    mc = mm.map(inst)
+    if mc is None:
+        raise PformError(f"{inst.name}: not a G-form engine ({[e.message for e in mm.reporter.errors][:2]})")
+    if spec.startswith("threads"):
+        # one module, one run() thread per stream (batch 19.1b): one part
+        return [[e.name for e in mc.api_endpoints]]
+    return [[e.name for e in c.api_endpoints] for c in split(mc, spec)]
+
+
+def _split_engines(top_inst, split: Optional[Dict[str, str]]):
+    """(engines, slot channels, part info): each engine instance named in
+    ``split`` replaced by its parts ``<inst>_s<i>`` (a :class:`_Part`)."""
     eng, chan = children(top_inst)
+    if not split:
+        return eng, chan, {}
+    bad = sorted(set(split) - set(eng))
+    if bad:
+        raise PformError(f"split {bad}: not engine instances ({sorted(eng)})")
+    out, parts = {}, {}
+    for name, inst in eng.items():
+        if name not in split:
+            out[name] = inst
+            continue
+        for i, ports in enumerate(split_parts(inst, split[name])):
+            pn = f"{name}_s{i}"
+            out[pn] = inst
+            parts[pn] = _Part(inst, split[name], i, f"{inst.definition.name}_s{i}", ports)
+    return out, chan, parts
+
+
+class _Part:
+    """One engine of a split: module ``inst``, split ``spec``, index ``i``,
+    stand-in class name ``cls``, its rv_if port names ``ports``."""
+    def __init__(self, inst, spec, i, cls, ports):
+        self.inst, self.spec, self.i, self.cls, self.ports = inst, spec, i, cls, ports
+
+
+def split_pin_names(top_inst, split: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Pin prefix of each split part's port, ``<inst>_s<i>_<port>`` -> the
+    unsplit ``<inst>_<port>`` (so the top keeps its pinout)."""
+    _, _, parts = _split_engines(top_inst, split)
+    return {f"{pn}_{p}": f"{pt.inst.name}_{p}" for pn, pt in parts.items() for p in pt.ports}
+
+
+def gen_pkg(top_inst, pkg: str, imports: List[str],
+            split: Optional[Dict[str, str]] = None) -> str:
+    """The fw-hdl class package for P-form top ``top_inst``; its top class
+    is ``<pkg>::top``. ``imports``: packages the item types come from.
+    ``split``: engine instance -> split spec (batch 19.1a): the engine becomes
+    instances ``<inst>_s<i>`` of classes ``<module>_s<i>``, one per stream,
+    each with only its stream's ports."""
+    eng, chan, parts = _split_engines(top_inst, split)
+
+    def cls_of(n, i):
+        return parts[n].cls if n in parts else i.definition.name
+
+    def ports_of(n, i):
+        ps = _ifports(i)
+        return [p for p in ps if p.name in parts[n].ports] if n in parts else ps
     out = ['`include "fw_hdl_macros.svh"', f"package {pkg};",
            "    import fw_hdl_pkg::*;", "    import fw_hdl_std_pkg::*;"]
     out += [f"    import {p}::*;" for p in imports]
     done = set()
     for name, inst in eng.items():
-        cls = inst.definition.name
+        cls = cls_of(name, inst)
         if cls in done:
+            if name in parts:
+                raise PformError(f"split {name}: class {cls} already used (split one instance per module)")
             continue
         done.add(cls)
         decl, build = [], []
-        for p in _ifports(inst):
+        for p in ports_of(name, inst):
             api = {"cons": "fw_get_if", "prod": "fw_put_if"}.get(p.modport)
             if api is None:
                 raise PformError(f"{cls}.{p.name}: modport {p.modport}")
@@ -130,7 +202,7 @@ def gen_pkg(top_inst, pkg: str, imports: List[str]) -> str:
             nets[_net(inst, p)] = (name, "pe" if p.modport == "cons" else "ge")
     conns = []
     for name, inst in eng.items():
-        for p in _ifports(inst):
+        for p in ports_of(name, inst):
             n = _net(inst, p)
             if n in nets:
                 c, e = nets[n]
@@ -142,14 +214,14 @@ def gen_pkg(top_inst, pkg: str, imports: List[str]) -> str:
             "        `fw_component_utils(top)",
             "        fw_clock_domain clk;",
             "        fw_reset_domain rst;"]
-    out += [f"        {i.definition.name} {n};" for n, i in list(eng.items()) + list(chan.items())]
+    out += [f"        {cls_of(n, i)} {n};" for n, i in list(eng.items()) + list(chan.items())]
     out += ["        virtual function void build();",
             '            clk = fw_clock_domain::create("clk", this, fw_clock_kind::root(10ns));',
             "            fw_clock_domain::set(this, clk);",
             '            rst = fw_reset_domain::create("rst", this, '
             "fw_reset_kind::root(fw_reset_kind::SYNC, clk));",
             "            fw_reset_domain::set(this, rst);"]
-    out += [f'            {n} = {i.definition.name}::create("{n}", this);'
+    out += [f'            {n} = {cls_of(n, i)}::create("{n}", this);'
             for n, i in list(eng.items()) + list(chan.items())]
     out += ["        endfunction",
             "        virtual function void connect();"] + conns + [
@@ -159,12 +231,18 @@ def gen_pkg(top_inst, pkg: str, imports: List[str]) -> str:
     return "\n".join(out)
 
 
-def pform_bodies(comp, top: str) -> Dict[str, object]:
-    """Engine class name -> its module instance (one per class) in ``comp``."""
-    eng, _ = children(top_instance(comp, top))
+def pform_bodies(comp, top: str, split: Optional[Dict[str, str]] = None) -> Dict[str, object]:
+    """Engine class name -> its module instance (one per class) in ``comp``.
+    A split part's class maps to ``(module instance, spec, index)``: the
+    IR mapper applies zuspec-synth ``passes.split`` and keeps part ``index``."""
+    eng, _, parts = _split_engines(top_instance(comp, top), split)
     r = {}
-    for inst in eng.values():
-        r.setdefault(inst.definition.name, inst)
+    for n, inst in eng.items():
+        if n in parts:
+            pt = parts[n]
+            r[pt.cls] = (pt.inst, pt.spec, pt.i)
+        else:
+            r.setdefault(inst.definition.name, inst)
     return r
 
 
