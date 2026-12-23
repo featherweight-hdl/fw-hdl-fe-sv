@@ -74,3 +74,32 @@ def test_shared(tmp_path):
         mods("e", run_port_depth=hand[:-1] + "1")
     with pytest.raises(ValueError, match="not the consumer end"):
         _emit(tmp_path / "f", shared=["mid.o"])
+
+
+def _emit_duo(out, **kw):
+    from fw.hdl.fe.sv.modtop import emit_module_top
+    srcs = [SV / f for f in ("rv_if.sv", "mini_types_pkg.sv", "eng.sv", "duo.sv", "top_duo.sv")]
+    return emit_module_top(srcs, "mini", out, imports=["mini_types_pkg"], split={"x": ""}, **kw)
+
+
+def test_split_engine_in_channels(tmp_path):
+    """An engine split per stream keeps its channels: the part with the stream
+    is joined, the other part's pins keep their unsplit names, and ``shared``
+    takes the engine's own module name."""
+    r = _emit_duo(tmp_path / "o")
+    assert r["files"] == ["mini_types_pkg.sv", "src.sv", "duo_s0.sv", "duo_s1.sv", "snk.sv",
+                          "mini.sv"]
+    sv = (tmp_path / "o/mini.sv").read_text()
+    head, body = sv.split(");", 1)
+    pins = {l.split()[-1].rstrip(",") for l in head.splitlines()[1:] if l.strip()}
+    assert pins == {"clk", "rst"} | {f"{p}_{r}" for p in ("s_i", "x_i1", "x_o1", "k_o")
+                                     for r in ("valid", "ready", "data")}
+    assert "x_s0_" not in sv and "x_s1_" not in sv
+    for c in (".o_data(s_o_data)", ".i0_data(s_o_data)", ".o0_data(x_o0_data)",
+              ".i_data(x_o0_data)", ".i1_data(x_i1_data)", ".o1_data(x_o1_data)"):
+        assert body.count(c) == 1, c
+    _emit_duo(tmp_path / "a", shared=["duo.i0"])
+    _emit_duo(tmp_path / "b", run_port_depth="src.o=2;duo_s0.i0=0")
+    for f in r["files"]:
+        assert (tmp_path / "a" / f).read_text() == (tmp_path / "b" / f).read_text()
+    assert (tmp_path / "a/duo_s0.sv").read_text() != (tmp_path / "o/duo_s0.sv").read_text()
