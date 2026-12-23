@@ -127,6 +127,10 @@ class ElabResult:
         errs = [d for d in self.ir_diags if d.severity == "error"]
         if errs:
             raise ElabError("lowering: " + "; ".join(map(str, errs)))
+        if pform_top:
+            from .pform import record_channels, top_instance
+            record_channels(ctxt.type_m[top],
+                            top_instance(self.rt.compile_result[0], pform_top), pform_split)
         return ctxt, top
 
     def netlist(self) -> dict:

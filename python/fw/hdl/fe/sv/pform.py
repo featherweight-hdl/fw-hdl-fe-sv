@@ -144,6 +144,39 @@ def split_pin_names(top_inst, split: Optional[Dict[str, str]]) -> Dict[str, str]
     return {f"{pn}_{p}": f"{pt.inst.name}_{p}" for pn, pt in parts.items() for p in pt.ports}
 
 
+def engine_channels(top_inst, split: Optional[Dict[str, str]] = None
+                    ) -> List[Tuple[str, Tuple[str, str], Tuple[str, str]]]:
+    """``rv_if`` nets that connect exactly one engine producer port (modport
+    ``prod``) to one engine consumer port (``cons``) and nothing else:
+    ``(net, (inst, port), (inst, port))``, producer first, sorted by net.
+    With ``split``, an end on a split engine names the part that has the port."""
+    eng, chan, parts = _split_engines(top_inst, split)
+    ends: Dict[str, List[Tuple[Tuple[str, str], str]]] = {}
+    for name, inst in list(eng.items()) + list(chan.items()):
+        for p in _ifports(inst):
+            if name not in parts or p.name in parts[name].ports:
+                ends.setdefault(_net(inst, p), []).append(
+                    ((name, p.name), p.modport if name in eng else "chan"))
+    out = []
+    for net, e in sorted(ends.items()):
+        prod = [x for x, m in e if m == "prod"]
+        cons = [x for x, m in e if m == "cons"]
+        if len(e) == 2 and len(prod) == 1 and len(cons) == 1:
+            out.append((net, prod[0], cons[0]))
+    return out
+
+
+def record_channels(t, top_inst, split: Optional[Dict[str, str]] = None) -> None:
+    """Record each engine-to-engine channel (:func:`engine_channels`) in the
+    top component ``t`` of the IR: an ``ApiConnection`` of kind ``channel``
+    from the producer's put port to the consumer's get port. (``connect``
+    goes from a port to an export; here both ends are ports.) The class
+    package cannot state it: fw-hdl has no port-to-port connect."""
+    import zuspec.ir.core as ir
+    for _, p, q in engine_channels(top_inst, split):
+        t.api_connections.append(ir.ApiConnection(kind="channel", src=list(p), dst=list(q)))
+
+
 def gen_pkg(top_inst, pkg: str, imports: List[str],
             split: Optional[Dict[str, str]] = None) -> str:
     """The fw-hdl class package for P-form top ``top_inst``; its top class

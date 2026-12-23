@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import pyslang
 
-from .pform import _SK, _ifports, _net, children, gen_pkg, split_pin_names, top_instance
+from .pform import _ifports, children, engine_channels, gen_pkg, split_pin_names, top_instance
 
 Join = Tuple[str, str, str]     # (net, producer "<inst>_<port>", consumer "<inst>_<port>")
 
@@ -35,19 +35,7 @@ def channel_joins(top_inst) -> List[Join]:
     """``rv_if`` nets of a module top that connect exactly one engine
     producer port (modport ``prod``) to one engine consumer port (``cons``)
     and nothing else (no slot channel, no other instance port). Sorted by net."""
-    eng, chan = children(top_inst)
-    ends: Dict[str, List[Tuple[str, str]]] = {}
-    for name, inst in list(eng.items()) + list(chan.items()):
-        for p in _ifports(inst):
-            ends.setdefault(_net(inst, p), []).append(
-                (f"{name}_{p.name}", p.modport if name in eng else "chan"))
-    out = []
-    for net, e in sorted(ends.items()):
-        prod = [x for x, m in e if m == "prod"]
-        cons = [x for x, m in e if m == "cons"]
-        if len(e) == 2 and len(prod) == 1 and len(cons) == 1:
-            out.append((net, prod[0], cons[0]))
-    return out
+    return [(net, "_".join(p), "_".join(q)) for net, p, q in engine_channels(top_inst)]
 
 
 _PORT = re.compile(r"^\s*(input|output)\s+(.*?)\s*(\w+)\s*,?\s*$", re.M)
