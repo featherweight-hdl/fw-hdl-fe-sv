@@ -1,22 +1,22 @@
 """Emit a G-form or P-form module top as one scored RTL config.
 
 Stable entry points (fw-hdl gpform tracks A and B both use them; keep the
-signatures): :func:`channel_joins`, :func:`write_join`, :func:`emit_module_top`,
-and the CLI ``python -m fw.hdl.fe.sv.modtop``.
+signatures): :func:`channel_joins`, :func:`emit_module_top`, and the
+CLI ``python -m fw.hdl.fe.sv.modtop``.
 
 A module top (fw-verilog-axi ``arch/axi_dma/mod/{glib,spec}/src/<top>.sv``)
 is a module of ``rv_if`` nets and engine instances (:mod:`.pform`).
 :func:`emit_module_top` writes its fw-hdl class package (:func:`.pform.gen_pkg`),
 elaborates and lowers it (``to_ir(lower_run=True, pform_top=)``) and emits it
-as ``<top>_pins``: every engine port not on a library slot channel is a pin
+as ``<top>``: every engine port not on a library slot channel is a pin
 triple ``<inst>_<port>_{valid,ready,data}``. An ``rv_if`` net that joins two
 engine ports directly (G-form's internal channels: ``cmd_a``, ``cmd_d``,
-``ent_e``, ``ent_s``) is then wired pin to pin in a generated wrapper
-``<top>`` (:func:`write_join`): producer valid/data to consumer, consumer
-ready to producer. Each engine port buffers at depth 1 (from_core's FIFO
-form), as glib's ``rv_if`` does, so the join matches glib cycle for cycle.
-The wrapper keeps the spec pinout. Both modules go in ``<top>.sv`` (wrapper
-first: benches take files by module name).
+``ent_e``, ``ent_s``) is a ``channel`` connection of the IR's top
+(:func:`.pform.record_channels`), and zuspec-synth joins the two ports' pins
+on nets inside ``<top>`` (``passes.sync_xing_lower``), named after the producer
+end. Each engine port buffers at depth 1 (from_core's FIFO form), as glib's
+``rv_if`` does, so the join matches glib cycle for cycle. Cutting a stage out
+and sharing a buffer are zuspec-synth's too (``passes.channels``).
 """
 import argparse
 import re
@@ -26,7 +26,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import pyslang
 
-from .pform import _ifports, children, engine_channels, gen_pkg, split_pin_names, top_instance
+from .pform import _split_engines, engine_channels, gen_pkg, split_pin_names, top_instance
 
 Join = Tuple[str, str, str]     # (net, producer "<inst>_<port>", consumer "<inst>_<port>")
 
@@ -38,85 +38,13 @@ def channel_joins(top_inst) -> List[Join]:
     return [(net, "_".join(p), "_".join(q)) for net, p, q in engine_channels(top_inst)]
 
 
-_PORT = re.compile(r"^\s*(input|output)\s+(.*?)\s*(\w+)\s*,?\s*$", re.M)
-
-
-def _pins(pins_sv: str) -> Dict[str, Tuple[str, str]]:
-    """Port name -> (direction, type text) of the first module header in an
-    emitted file (emit's one-port-per-line ANSI header)."""
-    return {n: (d, t) for d, t, n in _PORT.findall(pins_sv.split(");")[0])}
-
-
-def bypass_joins(joins: Sequence[Join], bypass: Sequence[str]) -> Tuple[List[Join], List[Tuple[str, str]]]:
-    """Joins with each instance in ``bypass`` (a pass-through stage between two
-    joins: ``net1: p -> <b>_<x>`` and ``net2: <b>_<y> -> q``) cut out: one
-    join ``net1: p -> q``. Returns (joins, [(b_x, b_y), ...]) (batch 10.1a)."""
-    out, cut = list(joins), []
-    for b in bypass:
-        ins = [j for j in out if j[2].startswith(f"{b}_")]
-        outs = [j for j in out if j[1].startswith(f"{b}_")]
-        if len(ins) != 1 or len(outs) != 1:
-            raise ValueError(f"bypass {b}: want one joined input and one joined output, "
-                             f"got {[j[0] for j in ins]} / {[j[0] for j in outs]}")
-        (n1, p, bx), (_, by, q) = ins[0], outs[0]
-        out = [j for j in out if j not in (ins[0], outs[0])] + [(n1, p, q)]
-        cut.append((bx, by))
-    return sorted(out), cut
-
-
-def join_ports(top_inst) -> Dict[str, str]:
-    """Engine port ``<inst>_<port>`` -> ``<module>.<port>`` (the
-    RunLowerOptions.port_depth key) of a module top."""
-    eng, _ = children(top_inst)
-    return {f"{n}_{p.name}": f"{i.definition.name}.{p.name}"
-            for n, i in eng.items() for p in _ifports(i)}
-
-
-def shared_depths(joins: Sequence[Join], ports: Dict[str, str],
-                  shared: Sequence[str]) -> str:
-    """port_depth entries giving each joined channel picked by ``shared`` one
-    2-entry buffer (fw-hdl-model's RV_SHARED=1 RV_BUF=2): depth 2 on the
-    producer's put port (room = not full, registered), depth 0 on the
-    consumer's get port (has/item = the producer's valid/data, ready = the
-    pop). One item per clock, 1 cycle load-to-has. ``shared``: consumer ends
-    as ``<module>.<port>``, or ``all``. ``joins``: after any bypass (batch 12.1)."""
-    want = set(shared)
-    out, seen = [], set()
-    for _, p, q in joins:
-        if "all" in want or ports[q] in want:
-            out += [f"{ports[p]}=2", f"{ports[q]}=0"]
-            seen.add(ports[q])
-    bad = sorted(want - seen - {"all"})
-    if bad:
-        raise ValueError(f"shared {bad}: not the consumer end of a joined channel "
-                         f"(have {sorted(ports[q] for _, _, q in joins)})")
-    return ";".join(out)
-
-
-def write_join(top: str, joins: Sequence[Join], pins_sv: str,
-               bypass: Sequence[str] = ()) -> str:
-    """SV of module ``top`` wrapping ``<top>_pins`` (header text ``pins_sv``):
-    each join's pin triples become one internal net; other pins pass through.
-    ``bypass``: instances cut out of their channel (:func:`bypass_joins`);
-    their inputs are tied off (valid/ready 0) and outputs left open, so
-    synthesis removes them."""
-    ports = _pins(pins_sv)
-    wires, conn = [], {}
-    joins, cut = bypass_joins(joins, bypass)
-    for bx, by in cut:
-        conn.update({f"{bx}_valid": "1'b0", f"{bx}_data": "'0", f"{by}_ready": "1'b0",
-                     f"{bx}_ready": "", f"{by}_valid": "", f"{by}_data": ""})
-    for net, p, q in joins:
-        for r in ("valid", "data", "ready"):
-            if f"{p}_{r}" not in ports or f"{q}_{r}" not in ports:
-                raise ValueError(f"join {net}: pin {p}_{r} or {q}_{r} not on {top}_pins")
-            wires.append(f"  {ports[f'{p}_{r}'][1]} {net}_{r};")
-            conn[f"{p}_{r}"] = conn[f"{q}_{r}"] = f"{net}_{r}"
-    outer = [n for n in ports if n not in conn]
-    hdr = ",\n".join(f"  {ports[n][0]} {ports[n][1]} {n}" for n in outer)
-    inst = ",\n".join(f"    .{n}({conn.get(n, n)})" for n in ports)
-    return (f"module {top}(\n{hdr}\n);\n\n" + "\n".join(wires)
-            + f"\n\n  {top}_pins u (\n{inst}\n  );\nendmodule\n")
+def _shared_names(top_inst, split, shared: Sequence[str]) -> List[str]:
+    """``shared`` with ``<module>.<port>`` of a split engine as the part's
+    ``<module>_s<i>.<port>``."""
+    _, _, parts = _split_engines(top_inst, split)
+    alias = {f"{pt.inst.definition.name}.{p}": f"{pt.cls}.{p}"
+             for pt in parts.values() for p in pt.ports}
+    return [alias.get(s, s) for s in shared]
 
 
 def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
@@ -129,21 +57,24 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
                     **emit_kw) -> dict:
     """Emit module top ``top`` (G- or P-form) from ``sources`` (rv_if,
     item-type packages, the engines and the top; in compile order) into
-    ``out_dir``: ``<top>.sv`` (join wrapper + ``<top>_pins``), the engines'
+    ``out_dir``: ``<top>.sv``, the engines'
     modules, the types package (``types_package``, default
     ``<top>_types_pkg``) and ``files.f`` (types package, modules, ``<top>.sv``).
     ``imports``: packages the item types come from. ``emit_kw`` goes to
     :func:`.emit.emit_sv`. ``bypass``: pass-through instances cut out of
-    their channels in the wrapper (:func:`write_join`; default none).
+    their channels (zuspec-synth ``passes.channels.cut_pass_through``: an
+    instance that is not a pure pass-through is refused with a ``ValueError``
+    that says why; default none).
     ``shared``: joined channels (consumer ``<module>.<port>``, or ``all``)
-    given one shared 2-entry buffer (:func:`shared_depths`); an explicit
+    given one shared 2-entry buffer (``passes.channels.share_channels``); an explicit
     ``run_port_depth`` entry for the same port wins. ``run_precompute`` /
     ``run_compl``: G-form retiming moves (zuspec-synth
     ``LowerOptions.precompute`` / ``.complement``, ``"comp.action,.."``),
     applied when the engines are mapped. ``split``: engine instance ->
     stream spec (``""`` = automatic): the engine is emitted as one engine
     per independent stream (zuspec-synth ``passes.split``, batch 19.1a);
-    the top's pins keep their unsplit names. Returns ``{"joins": [...], "files": [...]}``."""
+    the top's pins keep their unsplit names. Returns ``{"joins": [...], "files": [...]}``;
+    ``joins`` are the source's channels, before any bypass."""
     from . import elaborate
     from .emit import emit_sv
     defines = dict(defines or {})
@@ -160,10 +91,7 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
         raise RuntimeError(f"{top}: slang errors {errs[:3]}")
     ti = top_instance(c, top)
     joins = channel_joins(ti)
-    if shared:
-        sd = shared_depths(bypass_joins(joins, bypass)[0], join_ports(ti), shared)
-        emit_kw["run_port_depth"] = ";".join(x for x in (sd, emit_kw.get("run_port_depth")) if x)
-    pkg =work / f"{top}_pf_pkg.sv"
+    pkg = work / f"{top}_pf_pkg.sv"
     pkg.write_text(gen_pkg(ti, f"{top}_pf_pkg", list(imports), split))
     r = elaborate([str(f) for f in sources] + [str(pkg)], top=f"{top}_pf_pkg::top",
                   defines=defines, lower=True)
@@ -176,20 +104,23 @@ def emit_module_top(sources: Sequence[str], top: str, out_dir, *,
         lopts = LowerOptions(precompute=run_precompute, complement=run_compl,
                              beat_len="17b" in (emit_kw.get("run_q3_fix_on") or ()))
     ctxt, itop = r.to_ir(lower_run=True, pform_top=top, lower_opts=lopts, pform_split=split)
+    from zuspec.synth.passes.channels import cut_pass_through, share_channels
+    cut_pass_through(ctxt, itop, bypass)
+    if shared:
+        sd = share_channels(ctxt, itop, _shared_names(ti, split, shared))
+        emit_kw["run_port_depth"] = ";".join(x for x in (sd, emit_kw.get("run_port_depth")) if x)
     tp = types_package or f"{top}_types_pkg"
-    res = emit_sv(ctxt, itop, out_dir, top_module=f"{top}_pins", types_package=tp, **emit_kw)
-    pins = out_dir / f"{top}_pins.sv"
-    pins_sv = pins.read_text()
+    res = emit_sv(ctxt, itop, out_dir, top_module=top, types_package=tp, **emit_kw)
+    top_sv = out_dir / f"{top}.sv"
     if split:
         # split parts' pins <inst>_s<i>_<port>_* -> the unsplit <inst>_<port>_*
         ren = split_pin_names(ti, split)
         if ren:
             pat = re.compile(r"\b(" + "|".join(map(re.escape, sorted(ren, key=len, reverse=True)))
                              + r")_(valid|ready|data)\b")
-            pins_sv = pat.sub(lambda m: f"{ren[m.group(1)]}_{m.group(2)}", pins_sv)
-    (out_dir / f"{top}.sv").write_text(write_join(top, joins, pins_sv, bypass) + "\n" + pins_sv)
-    pins.unlink()
-    mods = [Path(f).name for f in res.files if Path(f).name not in (pins.name, f"{tp}.sv")]
+            top_sv.write_text(pat.sub(lambda m: f"{ren[m.group(1)]}_{m.group(2)}",
+                                      top_sv.read_text()))
+    mods = [Path(f).name for f in res.files if Path(f).name not in (top_sv.name, f"{tp}.sv")]
     order = ([f"{tp}.sv"] if (out_dir / f"{tp}.sv").exists() else []) + mods + [f"{top}.sv"]
     (out_dir / "files.f").write_text("".join(f"{(out_dir / m).resolve()}\n" for m in order))
     return {"joins": joins, "files": order}

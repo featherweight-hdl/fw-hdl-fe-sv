@@ -1,7 +1,7 @@
 """Module-top emit (``fw.hdl.fe.sv.modtop``, batch 9.0b): fw-verilog-axi's
-G-form tops ``rd_eng_top``/``wr_eng_top`` emit as ``<top>_pins`` plus a join
-wrapper ``<top>`` that wires the engine-to-engine channels pin to pin; the
-wrapper keeps the base pinout and passes Verilator lint. The P-form tops
+G-form tops ``rd_eng_top``/``wr_eng_top`` emit with the engine-to-engine channels
+joined on nets of the top, which keeps the base pinout and passes Verilator
+lint (test_modtop_channels.py has a self-contained design). The P-form tops
 (channels are library slots) have no joins."""
 import re
 import shutil
@@ -47,10 +47,10 @@ def test_gform_join(tmp_path, cfg, unal):
     assert [j[0] for j in r["joins"]] == nets
     assert r["files"] == [f"{top}_types_pkg.sv"] + [f"{m}.sv" for m in mods] + [f"{top}.sv"]
     text = (out / f"{top}.sv").read_text()
-    assert text.index(f"module {top}(") < text.index(f"module {top}_pins")
+    assert f"module {top}(" in text and f"{top}_pins" not in text
     assert _pins(text) == _pins(Path(f"{BASE}.{cfg}-emit/{top}.sv").read_text())
-    for n in nets:
-        assert f"{n}_valid;" in text and f"{n}_ready;" in text
+    for _, p, _ in r["joins"]:
+        assert f"{p}_valid;" in text and f"{p}_ready;" in text
     if shutil.which("verilator") is None:
         pytest.skip("verilator not on PATH")
     files = [l for l in (out / "files.f").read_text().splitlines() if l]
@@ -67,50 +67,3 @@ def test_pform_no_joins():
     for f in srcs:
         c.addSyntaxTree(pyslang.syntax.SyntaxTree.fromText("`define HAND_UNAL 0\n" + f.read_text(), str(f)))
     assert channel_joins(top_instance(c, top)) == []
-
-
-def test_write_join_missing_pin():
-    from fw.hdl.fe.sv.modtop import write_join
-    hdr = "module t_pins(\n  input logic a_x_valid,\n  output logic a_x_ready\n);\nendmodule\n"
-    with pytest.raises(ValueError, match="join n"):
-        write_join("t", [("n", "a_x", "b_y")], hdr)
-
-
-def test_write_join_bypass():
-    # batch 10.1a: a pass-through c between joins cmd_a (a -> c) and cmd_d (c -> d) is cut out
-    from fw.hdl.fe.sv.modtop import bypass_joins, write_join
-    js = [("cmd_a", "a_cmd", "c_i"), ("cmd_d", "c_o", "d_cmd")]
-    assert bypass_joins(js, ["c"]) == ([("cmd_a", "a_cmd", "d_cmd")], [("c_i", "c_o")])
-    ports = [(d, f"{i}_{r}") for i in ("a_cmd", "c_i") for d, r in (("output", "valid"), ("input", "ready"), ("output", "data"))]
-    ports = [("input" if d == "output" else "output", n) if n.startswith("c_") else (d, n) for d, n in ports]
-    ports += [(d, f"{i}_{r}") for i in ("c_o",) for d, r in (("output", "valid"), ("input", "ready"), ("output", "data"))]
-    ports += [("input", "d_cmd_valid"), ("output", "d_cmd_ready"), ("input", "d_cmd_data")]
-    hdr = "module t_pins(\n" + ",\n".join(f"  {d} logic {n}" for d, n in ports) + "\n);\nendmodule\n"
-    sv = write_join("t", js, hdr, bypass=["c"])
-    assert ".d_cmd_valid(cmd_a_valid)" in sv and ".a_cmd_ready(cmd_a_ready)" in sv
-    assert ".c_i_valid(1'b0)" in sv and ".c_o_ready(1'b0)" in sv and ".c_o_valid()" in sv
-    assert "module t(\n\n);" in sv          # no outer pins left
-    with pytest.raises(ValueError, match="bypass x"):
-        bypass_joins(js, ["x"])
-
-
-def test_shared_depths():
-    # batch 12.1: a shared 2-entry buffer per joined channel = producer put depth 2 + consumer get depth 0
-    from fw.hdl.fe.sv.modtop import bypass_joins, join_ports, shared_depths
-    from fw.hdl.fe.sv.pform import top_instance
-    top, _, srcs = _srcs("glib", "eng")
-    c = pyslang.ast.Compilation()
-    for f in srcs:
-        c.addSyntaxTree(pyslang.syntax.SyntaxTree.fromText("`define HAND_UNAL 0\n" + f.read_text(), str(f)))
-    from fw.hdl.fe.sv.modtop import channel_joins
-    ti = top_instance(c, top)
-    ports = join_ports(ti)
-    assert ports["a_cmd"] == "rd_addr.cmd" and ports["d_cmd"] == "rd_data.cmd"
-    js = channel_joins(ti)
-    assert shared_depths(js, ports, ["all"]) == \
-        "rd_addr.cmd=2;rd_cmd_chan.i=0;rd_cmd_chan.o=2;rd_data.cmd=0"
-    assert shared_depths(js, ports, ["rd_data.cmd"]) == "rd_cmd_chan.o=2;rd_data.cmd=0"
-    assert shared_depths(bypass_joins(js, ["c"])[0], ports, ["all"]) == "rd_addr.cmd=2;rd_data.cmd=0"
-    assert shared_depths(js, ports, []) == ""
-    with pytest.raises(ValueError, match="shared"):
-        shared_depths(js, ports, ["rd_addr.cmd"])     # a producer end
